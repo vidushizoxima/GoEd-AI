@@ -1,0 +1,6 @@
+python-dotenv
+fastapi
+langchain
+langchain_openai
+langchain_community
+langchain_mcp_adapters
