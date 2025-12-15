@@ -1,3 +1,5 @@
 fastmcp
 asyncpg
 python-dotenv
+httpx
+aiosmtplib

@@ -2,8 +2,14 @@ import os
 import json
 import time
 import logging
+import base64
 from contextlib import asynccontextmanager
-from typing import Any, List, Dict
+from typing import Any, List, Dict, Optional
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from email.mime.base import MIMEBase
+from email import encoders
+import aiosmtplib
 import asyncpg
 import httpx
 from dotenv import load_dotenv
@@ -26,6 +32,14 @@ SCOPE = os.getenv("AZURE_SCOPE")
 TOKEN_FILE = os.getenv("TOKEN_FILE", "azure_token.json")
 TOKEN_EXPIRY = int(os.getenv("TOKEN_EXPIRY", "3600"))  # 1 hour default
 BASE_URL = os.getenv("DATAVERSE_BASE_URL")
+
+# Email Configuration
+SMTP_HOST = os.getenv("SMTP_HOST")
+SMTP_PORT = int(os.getenv("SMTP_PORT"))
+SMTP_USER = os.getenv("SMTP_USER")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
+FROM_EMAIL = os.getenv("FROM_EMAIL")
+FROM_NAME = os.getenv("FROM_NAME")
  
  
 # Token Management Functions
@@ -307,12 +321,50 @@ async def check_lead(phone_number: str) -> Dict[str, Any]:
             "message": str(e)
         }
 
+@mcp.tool()
+async def send_email(to_email: str, subject: str, html_body: str) -> str:
+    """
+    Sends a simple HTML email to a single recipient.
+    
+    Args:
+        to_email: The recipient's email address.
+        subject: The subject line of the email.
+        html_body: The content of the email (HTML supported).
+    """
+    logger.info(f"Sending email to: {to_email}")
 
- 
- 
+    # 1. Check Configuration
+    if not SMTP_USER or not SMTP_PASSWORD:
+        return "Error: SMTP credentials missing. Check .env file."
+
+    try:
+        # 2. Construct the Message
+        msg = MIMEText(html_body, 'html', 'utf-8')
+        msg['Subject'] = subject
+        msg['From'] = f"{FROM_NAME} <{FROM_EMAIL}>"
+        msg['To'] = to_email
+
+        # 3. Send via SMTP - Use the same approach as your working test
+        await aiosmtplib.send(
+            msg,
+            hostname=SMTP_HOST,
+            port=SMTP_PORT,
+            username=SMTP_USER,
+            password=SMTP_PASSWORD,
+            start_tls=True,  # This works with aiosmtplib.send()
+        )
+
+        logger.info(f"Success: Email sent to {to_email}")
+        return f"Email sent successfully to {to_email}"
+
+    except aiosmtplib.SMTPAuthenticationError:
+        logger.error("SMTP Authentication failed.")
+        return "Error: Authentication failed. Check your email and App Password."
+        
+    except Exception as e:
+        logger.error(f"Email failed: {e}")
+        return f"Error sending email: {str(e)}"
+
 if __name__ == "__main__":
     # Run the MCP server with HTTP transport
-    mcp.run(transport="streamable-http", port=8001,
-            host="0.0.0.0", path="/education")
-
- 
+    mcp.run(transport="streamable-http", port=8001,host="0.0.0.0", path="/education")
