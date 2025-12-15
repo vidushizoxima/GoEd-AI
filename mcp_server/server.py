@@ -22,7 +22,7 @@ POOL: asyncpg.Pool | None = None
 TENANT_ID = os.getenv("AZURE_TENANT_ID")
 CLIENT_ID = os.getenv("AZURE_CLIENT_ID")
 CLIENT_SECRET = os.getenv("AZURE_CLIENT_SECRET")
-SCOPE = os.getenv("AZURE_SCOPE", "https://org.crm.dynamics.com/.default")
+SCOPE = os.getenv("AZURE_SCOPE")
 TOKEN_FILE = os.getenv("TOKEN_FILE", "azure_token.json")
 TOKEN_EXPIRY = int(os.getenv("TOKEN_EXPIRY", "3600"))  # 1 hour default
 BASE_URL = os.getenv("DATAVERSE_BASE_URL")
@@ -220,58 +220,6 @@ async def get_token_status() -> Dict[str, Any]:
         }
     except Exception as e:
         logger.error(f"Error checking token status: {e}")
-        return {
-            "status": "error",
-            "message": str(e)
-        }
- 
- 
-@mcp.tool()
-async def get_dataverse_annotations(zox_prsid: str, filename_filter: str = "xlsx") -> Dict[str, Any]:
-    """
-    Fetches annotations (attachments) from Dataverse for a given record ID.
-   
-    Args:
-        zox_prsid: The record ID to fetch attachments for
-        filename_filter: Filter annotations by filename (default: "xlsx")
-   
-    Returns a list of annotations matching the filter criteria.
-    """
-    logger.info(f"Fetching annotations for objectid: {zox_prsid}")
-   
-    url = (
-        f"{BASE_URL}/annotations?"
-        f"$filter=(_objectid_value eq {zox_prsid} and contains(filename,'{filename_filter}'))"
-    )
-   
-    try:
-        access_token = await get_token()
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Accept": "application/json"
-        }
-       
-        async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.get(url, headers=headers)
-            response.raise_for_status()
-            data = response.json()
-       
-        annotations = data.get("value", [])
-       
-        return {
-            "status": "success",
-            "count": len(annotations),
-            "annotations": annotations
-        }
-       
-    except httpx.HTTPStatusError as e:
-        logger.error(f"HTTP error fetching annotations: {e}")
-        return {
-            "status": "error",
-            "message": f"HTTP {e.response.status_code}: {str(e)}"
-        }
-    except Exception as e:
-        logger.error(f"Error fetching annotations: {e}")
         return {
             "status": "error",
             "message": str(e)
