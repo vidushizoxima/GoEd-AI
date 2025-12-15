@@ -251,8 +251,8 @@ async def check_lead(phone_number: str) -> Dict[str, Any]:
       
         url = (
             f"{BASE_URL}/zx_leads?"
-            f"$filter=zx_phonenumber eq '{phone_number}'"
-            f"&$select=zx_description,zx_email,zx_leadid"
+            f"$filter=zx_mobilenumber eq '{phone_number}'"
+            f"&$select=zx_emailid,zx_leadid"
         )
 
         logger.info(f"Dataverse URL: {url}")
@@ -285,8 +285,7 @@ async def check_lead(phone_number: str) -> Dict[str, Any]:
         result = {
             "status": "success",
             "lead_id": lead.get("zx_leadid"),
-            "description": lead.get("zx_description"),
-            "email": lead.get("zx_email"),
+            "email": lead.get("zx_emailid"),
          
         }
 
@@ -307,6 +306,110 @@ async def check_lead(phone_number: str) -> Dict[str, Any]:
             "message": str(e)
         }
 
+@mcp.tool()
+async def create_lead(lead: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Creates a lead in Dataverse.
+
+    """
+
+    logger.info(f"Creating lead with data: {lead}")
+
+    try:
+        # 1. Mandatory validations
+        phone = lead.get("phone")
+        if not phone or not phone.isdigit() or len(phone) != 10:
+            return {
+                "status": "error",
+                "message": "Invalid or missing phone number"
+            }
+
+        # 2. Construct Dataverse payload
+        payload = {
+            "zx_firstname": lead.get("firstname"),
+            "zx_lastname": lead.get("lastname"),
+            "zx_emailid": lead.get("email"),
+            "zx_city": lead.get("city"),
+            "zx_pincode": lead.get("pincode"),    
+            "zx_mobilenumber": phone
+        }
+
+
+        # Choice fields (numeric only)
+        if lead.get("gender") is not None:
+            payload["zx_gender"] = int(lead["gender"])
+
+        if lead.get("leadscore") is not None:
+            payload["zx_leadscore"] = int(lead["leadscore"])
+
+        if lead.get("leadsource") is not None:
+            payload["zx_leadsource"] = int(lead["leadsource"])    
+
+        if lead.get("leadtype") is not None:
+            payload["zx_leadtype"] = int(lead["leadtype"])   
+
+        if lead.get("leadstate") is not None:
+            payload["zx_leadstate"] = int(lead["leadstate"]) 
+
+        if lead.get("highestqualification") is not None:
+            payload["zx_highestqualification"] = int(lead["highestqualification"]) 
+
+        if lead.get("interestedprogram") is not None:
+            payload["zx_interestedprogram"] = int(lead["interestedprogram"])        
+
+        # Lookup fields (@odata.bind)
+        # if lead.get("course_id"):
+        #     payload["zx_courseid@odata.bind"] = (
+        #         f"/zx_courses({lead['course_id']})"
+        #     )
+
+        # if lead.get("college_id"):
+        #     payload["zx_collegeid@odata.bind"] = (
+        #         f"/zx_colleges({lead['college_id']})"
+        #     )
+
+        logger.info(f"Dataverse payload: {payload}")
+
+        # 3. Dataverse call
+        url = f"{BASE_URL}/zx_leads"
+        access_token = await get_token()
+
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "OData-MaxVersion": "4.0",
+            "OData-Version": "4.0"
+        }
+
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.post(url, headers=headers, json=payload)
+            response.raise_for_status()
+
+        # 4. Extract created lead ID
+        lead_id = response.headers.get("OData-EntityId")
+        if lead_id:
+            lead_id = lead_id.split("(")[-1].strip(")")
+
+        return {
+            "status": "success",
+            "message": "Lead created successfully",
+            "lead_id": lead_id
+        }
+
+    except httpx.HTTPStatusError as e:
+        logger.error(f"Dataverse error: {e.response.text}")
+        return {
+            "status": "error",
+            "message": f"HTTP {e.response.status_code}: {e.response.text}"
+        }
+
+    except Exception as e:
+        logger.error(f"Unexpected error in create_lead: {e}")
+        return {
+            "status": "error",
+            "message": str(e)
+        }
 
  
  
