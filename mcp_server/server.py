@@ -1,0 +1,373 @@
+<<<<<<< HEAD
+=======
+import os
+import json
+import time
+import logging
+from contextlib import asynccontextmanager
+from typing import Any, List, Dict
+import asyncpg
+import httpx
+from dotenv import load_dotenv
+from fastmcp import FastMCP
+ 
+# Configure logger
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+ 
+load_dotenv()
+ 
+# Global variable to hold the database pool
+POOL: asyncpg.Pool | None = None
+ 
+# Azure AD Configuration
+TENANT_ID = os.getenv("AZURE_TENANT_ID")
+CLIENT_ID = os.getenv("AZURE_CLIENT_ID")
+CLIENT_SECRET = os.getenv("AZURE_CLIENT_SECRET")
+SCOPE = os.getenv("AZURE_SCOPE", "https://org.crm.dynamics.com/.default")
+TOKEN_FILE = os.getenv("TOKEN_FILE", "azure_token.json")
+TOKEN_EXPIRY = int(os.getenv("TOKEN_EXPIRY", "3600"))  # 1 hour default
+BASE_URL = os.getenv("DATAVERSE_BASE_URL")
+ 
+ 
+# Token Management Functions
+async def get_token_from_azure():
+    """Fetch a new access token from Azure AD"""
+    logger.info("Fetching new token from Azure AD...")
+    url = f"https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/token"
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    data = {
+        "client_id": CLIENT_ID,
+        "client_secret": CLIENT_SECRET,
+        "scope": SCOPE,
+        "grant_type": "client_credentials",
+    }
+   
+    async with httpx.AsyncClient() as client:
+        response = await client.post(url, headers=headers, data=data)
+        response.raise_for_status()
+        token_data = response.json()
+        logger.info("Successfully fetched new token from Azure")
+        return token_data["access_token"]
+ 
+ 
+async def save_token(token: str):
+    """Save token to JSON file with timestamp"""
+    token_data = {
+        "token": token,
+        "time": time.time(),
+        "expires_at": time.time() + TOKEN_EXPIRY
+    }
+    with open(TOKEN_FILE, "w") as f:
+        json.dump(token_data, f, indent=2)
+    logger.info(f"Token saved to {TOKEN_FILE}")
+ 
+ 
+async def load_token():
+    """Load token from file if it exists and is still valid"""
+    if not os.path.exists(TOKEN_FILE):
+        logger.info(f"Token file {TOKEN_FILE} not found")
+        return None
+ 
+    try:
+        with open(TOKEN_FILE, "r") as f:
+            data = json.load(f)
+ 
+        # Check if token is still valid
+        if time.time() - data["time"] < TOKEN_EXPIRY:
+            logger.info("Using cached token")
+            return data["token"]
+        else:
+            logger.info("Cached token expired")
+            return None
+    except (json.JSONDecodeError, KeyError) as e:
+        logger.error(f"Error loading token file: {e}")
+        return None
+ 
+ 
+async def get_token():
+    """Get valid token - from cache or fetch new one"""
+    token = await load_token()
+    if token:
+        return token
+ 
+    token = await get_token_from_azure()
+    await save_token(token)
+    return token
+ 
+ 
+@asynccontextmanager
+async def lifespan(server: FastMCP):
+    """
+    Lifespan context manager to handle database connection pooling.
+    This runs before the server starts accepting requests and cleans up after shutdown.
+    """
+    global POOL
+ 
+    # Construct Database URL or parameters
+    pg_user = os.getenv("POSTGRES_USER")
+    pg_password = os.getenv("POSTGRES_PASSWORD")
+    pg_host = os.getenv("POSTGRES_HOST")
+    pg_db = os.getenv("POSTGRES_DATABASE")
+    pg_port = os.getenv("POSTGRES_PORT")
+ 
+    try:
+        logger.info("Creating PostgreSQL connection pool...")
+        POOL = await asyncpg.create_pool(
+            user=pg_user,
+            password=pg_password,
+            host=pg_host,
+            port=pg_port,
+            database=pg_db,
+            min_size=1,
+            max_size=10,
+        )
+        logger.info("Database connection pool created successfully.")
+        yield
+    except Exception as e:
+        logger.error(f"Failed to initialize database pool: {e}")
+        raise
+    finally:
+        if POOL:
+            logger.info("Closing database connection pool...")
+            await POOL.close()
+            logger.info("Database pool closed.")
+ 
+ 
+# Initialize FastMCP
+mcp = FastMCP("DB_MCP", lifespan=lifespan)
+ 
+ 
+# PostgreSQL Tool
+@mcp.tool()
+async def query_postgres(query: str) -> List[Dict[str, Any]] | str:
+    """
+    Executes a SQL query against the configured PostgreSQL database.
+    Use this tool to fetch data using SELECT statements.
+    """
+    global POOL
+    if POOL is None:
+        return "Database pool is not initialized."
+ 
+    try:
+        async with POOL.acquire() as connection:
+            logger.info(f"Executing query: {query}")
+            results = await connection.fetch(query)
+            return [dict(record) for record in results]
+ 
+    except asyncpg.PostgresError as e:
+        logger.error(f"Database error: {e}")
+        return f"Error executing query: {str(e)}"
+    except Exception as e:
+        logger.error(f"Unexpected error: {e}")
+        return f"Unexpected error: {str(e)}"
+ 
+ 
+# Azure Token Management Tools
+@mcp.tool()
+async def refresh_azure_token() -> Dict[str, Any]:
+    """
+    Fetches a new authentication token from Azure AD and saves it to a JSON file.
+    This tool forces a token refresh regardless of the cached token's validity.
+   
+    Returns information about the newly fetched token including expiration time.
+    """
+    try:
+        token = await get_token_from_azure()
+        await save_token(token)
+       
+        return {
+            "status": "success",
+            "message": "Token refreshed successfully",
+            "token_file": TOKEN_FILE,
+            "expires_in_seconds": TOKEN_EXPIRY,
+            "expires_at": time.time() + TOKEN_EXPIRY
+        }
+    except Exception as e:
+        logger.error(f"Error refreshing token: {e}")
+        return {
+            "status": "error",
+            "message": str(e)
+        }
+ 
+ 
+@mcp.tool()
+async def get_token_status() -> Dict[str, Any]:
+    """
+    Checks the status of the currently cached Azure AD token.
+   
+    Returns information about token validity, expiration time, and whether a refresh is needed.
+    """
+    if not os.path.exists(TOKEN_FILE):
+        return {
+            "status": "no_token",
+            "message": "No token file found. Use refresh_azure_token to fetch a new token.",
+            "token_file": TOKEN_FILE
+        }
+   
+    try:
+        with open(TOKEN_FILE, "r") as f:
+            data = json.load(f)
+       
+        time_remaining = TOKEN_EXPIRY - (time.time() - data["time"])
+        is_valid = time_remaining > 0
+       
+        return {
+            "status": "valid" if is_valid else "expired",
+            "token_file": TOKEN_FILE,
+            "created_at": data["time"],
+            "expires_at": data.get("expires_at", data["time"] + TOKEN_EXPIRY),
+            "time_remaining_seconds": max(0, time_remaining),
+            "needs_refresh": not is_valid
+        }
+    except Exception as e:
+        logger.error(f"Error checking token status: {e}")
+        return {
+            "status": "error",
+            "message": str(e)
+        }
+ 
+ 
+@mcp.tool()
+async def get_dataverse_annotations(zox_prsid: str, filename_filter: str = "xlsx") -> Dict[str, Any]:
+    """
+    Fetches annotations (attachments) from Dataverse for a given record ID.
+   
+    Args:
+        zox_prsid: The record ID to fetch attachments for
+        filename_filter: Filter annotations by filename (default: "xlsx")
+   
+    Returns a list of annotations matching the filter criteria.
+    """
+    logger.info(f"Fetching annotations for objectid: {zox_prsid}")
+   
+    url = (
+        f"{BASE_URL}/annotations?"
+        f"$filter=(_objectid_value eq {zox_prsid} and contains(filename,'{filename_filter}'))"
+    )
+   
+    try:
+        access_token = await get_token()
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json"
+        }
+       
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.get(url, headers=headers)
+            response.raise_for_status()
+            data = response.json()
+       
+        annotations = data.get("value", [])
+       
+        return {
+            "status": "success",
+            "count": len(annotations),
+            "annotations": annotations
+        }
+       
+    except httpx.HTTPStatusError as e:
+        logger.error(f"HTTP error fetching annotations: {e}")
+        return {
+            "status": "error",
+            "message": f"HTTP {e.response.status_code}: {str(e)}"
+        }
+    except Exception as e:
+        logger.error(f"Error fetching annotations: {e}")
+        return {
+            "status": "error",
+            "message": str(e)
+        }
+
+@mcp.tool()
+async def check_lead(phone_number: str) -> Dict[str, Any]:
+    """
+    Checks Dataverse Lead table for the given phone number and returns:
+    - name
+    - email
+    - graduation status
+    - course details
+
+    Args:
+        phone_number: The phone number to search for in Dataverse Lead table
+    """
+
+    logger.info(f"Checking lead for phone: {phone_number}")
+
+    try:
+        # 1. Validate phone number before calling Dataverse
+        if not phone_number.isdigit() or len(phone_number) != 10:
+            return {
+                "status": "error",
+                "message": "Invalid phone number. Must be 10 digits."
+            }
+
+      
+        url = (
+            f"{BASE_URL}/zx_leads?"
+            f"$filter=zx_phonenumber eq '{phone_number}'"
+            f"&$select=zx_description,zx_email,zx_leadid"
+        )
+
+        logger.info(f"Dataverse URL: {url}")
+
+        # 3. Get access token
+        access_token = await get_token()
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json"
+        }
+
+        # 4. Call Dataverse
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.get(url, headers=headers)
+            response.raise_for_status()
+            data = response.json()
+
+        leads = data.get("value", [])
+
+        # 5. If no lead found
+        if not leads:
+            return {
+                "status": "not_found",
+                "message": "No lead found with this phone number"
+            }
+
+        # 6. Lead found → return essential fields
+        lead = leads[0]
+
+        result = {
+            "status": "success",
+            "lead_id": lead.get("zx_leadid"),
+            "description": lead.get("zx_description"),
+            "email": lead.get("zx_email"),
+         
+        }
+
+        logger.info(f"Lead found: {result}")
+        return result
+
+    except httpx.HTTPStatusError as e:
+        logger.error(f"HTTP error in check_lead: {e}")
+        return {
+            "status": "error",
+            "message": f"HTTP {e.response.status_code}: {str(e)}"
+        }
+
+    except Exception as e:
+        logger.error(f"Error in check_lead: {str(e)}")
+        return {
+            "status": "error",
+            "message": str(e)
+        }
+
+
+ 
+ 
+if __name__ == "__main__":
+    # Run the MCP server with HTTP transport
+    mcp.run(transport="streamable-http", port=8001,
+            host="0.0.0.0", path="/education")
+
+ 
+>>>>>>> 6cc6b60f9e506bad70b916c1add265bdc5eba783
