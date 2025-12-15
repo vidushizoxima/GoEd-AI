@@ -1,5 +1,3 @@
-<<<<<<< HEAD
-=======
 import os
 import json
 import time
@@ -370,4 +368,3 @@ if __name__ == "__main__":
             host="0.0.0.0", path="/education")
 
  
->>>>>>> 6cc6b60f9e506bad70b916c1add265bdc5eba783
