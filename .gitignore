@@ -2,3 +2,4 @@ __pycache__/
 .env
 .venv/
 mcp_server/azure_token.json
+mcp_server/test.py
