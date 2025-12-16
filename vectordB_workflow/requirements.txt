@@ -1,0 +1,16 @@
+fastapi
+uvicorn[standard]
+python-multipart
+pydantic
+python-dotenv
+asyncpg
+langchain-core
+langchain-text-splitters
+langchain-community
+langchain-openai
+unstructured[pdf]
+docx2txt
+pypdf
+python-magic-bin
+requests
+python-pptx
