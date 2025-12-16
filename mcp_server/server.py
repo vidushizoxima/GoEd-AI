@@ -34,12 +34,12 @@ TOKEN_EXPIRY = int(os.getenv("TOKEN_EXPIRY", "3600"))  # 1 hour default
 BASE_URL = os.getenv("DATAVERSE_BASE_URL")
 
 # Email Configuration
-SMTP_HOST = os.getenv("SMTP_HOST")
-SMTP_PORT = int(os.getenv("SMTP_PORT"))
-SMTP_USER = os.getenv("SMTP_USER")
-SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
-FROM_EMAIL = os.getenv("FROM_EMAIL")
-FROM_NAME = os.getenv("FROM_NAME")
+# SMTP_HOST = os.getenv("SMTP_HOST")
+# SMTP_PORT = int(os.getenv("SMTP_PORT"))
+# SMTP_USER = os.getenv("SMTP_USER")
+# SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
+# FROM_EMAIL = os.getenv("FROM_EMAIL")
+# FROM_NAME = os.getenv("FROM_NAME")
  
  
 # Token Management Functions
@@ -363,6 +363,8 @@ async def send_email(to_email: str, subject: str, html_body: str) -> str:
     except Exception as e:
         logger.error(f"Email failed: {e}")
         return f"Error sending email: {str(e)}"
+    
+@mcp.tool()
 async def create_lead(lead: Dict[str, Any]) -> Dict[str, Any]:
     """
     Creates a lead in Dataverse.
@@ -390,6 +392,11 @@ async def create_lead(lead: Dict[str, Any]) -> Dict[str, Any]:
             "zx_mobilenumber": phone
         }
 
+        dob = lead.get("dob")
+        if dob:
+        
+            payload["zx_dateofbirth"] = dob
+
 
         # Choice fields (numeric only)
         if lead.get("gender") is not None:
@@ -406,23 +413,26 @@ async def create_lead(lead: Dict[str, Any]) -> Dict[str, Any]:
 
         if lead.get("leadstate") is not None:
             payload["zx_leadstate"] = int(lead["leadstate"]) 
+        
+        if lead.get("leadstatus") is not None:
+            payload["zx_leadstatus"] = int(lead["leadstatus"])     
 
         if lead.get("highestqualification") is not None:
             payload["zx_highestqualification"] = int(lead["highestqualification"]) 
 
-        if lead.get("interestedprogram") is not None:
-            payload["zx_interestedprogram"] = int(lead["interestedprogram"])        
+        if lead.get("priority") is not None:
+            payload["zx_priority"] = int(lead["priority"])        
 
         # Lookup fields (@odata.bind)
-        # if lead.get("course_id"):
-        #     payload["zx_courseid@odata.bind"] = (
-        #         f"/zx_courses({lead['course_id']})"
-        #     )
+        if lead.get("interested_course"):
+            payload["zx_InterestedCourse@odata.bind"] = (
+                f"/zx_courses({lead['interested_course']})"
+           )
 
-        # if lead.get("college_id"):
-        #     payload["zx_collegeid@odata.bind"] = (
-        #         f"/zx_colleges({lead['college_id']})"
-        #     )
+        if lead.get("interested_branch"):
+           payload["zx_InterestedBranch@odata.bind"] = (
+                f"/zx_branchs({lead['interested_branch']})"
+           )
 
         logger.info(f"Dataverse payload: {payload}")
 
@@ -466,6 +476,224 @@ async def create_lead(lead: Dict[str, Any]) -> Dict[str, Any]:
             "status": "error",
             "message": str(e)
         }
+
+
+@mcp.tool()
+async def get_courses_with_branches(search_query: str = "") -> Dict[str, Any]:
+    """
+    Retrieves Courses and their associated Branches.
+    
+    Args:
+        search_query: (Optional) Search text for a Course Name (e.g., "B.Tech"). 
+                      If left empty, it returns all Courses and their branches.
+    """
+    logger.info(f"Searching courses with query: '{search_query}'")
+
+  
+    COURSE_ENTITY_SET = "zx_courses"    
+    BRANCH_ENTITY_SET = "zx_branchs"       
+    
+  
+    COURSE_NAME_COL = "zx_coursename" 
+    
+    BRANCH_NAME_COL = "zx_branchname"
+
+    BRANCH_TO_COURSE_FILTER_COL = "_zx_courseid_value" 
+
+    try:
+        access_token = await get_token()
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json",
+            "Prefer": "odata.include-annotations=\"*\""
+        }
+        
+        async with httpx.AsyncClient(timeout=60) as client:
+            
+            # --- STEP 1: Fetch Courses ---
+            # Build filter string
+            filter_query = ""
+            if search_query:
+              
+                filter_query = f"?$filter=contains({COURSE_NAME_COL}, '{search_query}')"
+            
+            course_url = f"{BASE_URL}/{COURSE_ENTITY_SET}{filter_query}"
+            
+            # Select ID and Name to keep payload light
+            if "?" in course_url:
+                course_url += f"&$select=zx_courseid,{COURSE_NAME_COL}"
+            else:
+                course_url += f"?$select=zx_courseid,{COURSE_NAME_COL}"
+
+            logger.info(f"Fetching courses: {course_url}")
+            course_res = await client.get(course_url, headers=headers)
+            course_res.raise_for_status()
+            
+            courses = course_res.json().get("value", [])
+            
+            if not courses:
+                return {
+                    "status": "success", 
+                    "message": "No courses found.", 
+                    "data": []
+                }
+
+            final_results = []
+
+            # --- STEP 2: Fetch Branches for each Course ---
+            
+            for course in courses:
+                course_id = course.get("zx_courseid")
+                course_name = course.get(COURSE_NAME_COL)
+                
+                # Query Branch table
+                branch_url = (
+                    f"{BASE_URL}/{BRANCH_ENTITY_SET}?"
+                    f"$filter={BRANCH_TO_COURSE_FILTER_COL} eq '{course_id}'"
+                    f"&$select=zx_branchid,{BRANCH_NAME_COL}"
+                )
+
+                logger.info(f"Fetching branches for {course_name} ({course_id})...")
+                branch_res = await client.get(branch_url, headers=headers)
+                
+                branches_list = []
+                if branch_res.status_code == 200:
+                    raw_branches = branch_res.json().get("value", [])
+                    branches_list = [
+                        {"branch_name": b.get(BRANCH_NAME_COL), "branch_id": b.get("zx_branchid")}
+                        for b in raw_branches
+                    ]
+                else:
+                    logger.error(f"Failed to fetch branches: {branch_res.text}")
+                
+                final_results.append({
+                    "course_name": course_name,
+                    "course_id": course_id,
+                    "available_branches": branches_list
+                })
+
+            return {
+                "status": "success",
+                "count": len(final_results),
+                "data": final_results
+            }
+
+    except Exception as e:
+        logger.error(f"Error in get_courses_with_branches: {e}")
+        return {"status": "error", "message": str(e)}
+
+@mcp.tool()
+async def update_lead(
+    lead_id: str,
+    email: Optional[str] = None,
+    phone: Optional[str] = None,
+    city: Optional[str] = None,
+    dob: Optional[str] = None,
+    interested_course_id: Optional[str] = None,
+    interested_branch_id: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Updates specific fields of an existing lead in Dataverse. 
+    Only the fields provided will be updated in the backend.
+
+    Args:
+        lead_id: The unique GUID of the lead to update.
+        email: (Optional) New email address.
+        phone: (Optional) New phone number.
+        city: (Optional) New city.
+        dob: (Optional) Date of Birth in 'YYYY-MM-DD' format.
+        interested_course_id: (Optional) GUID of the new Course to link.
+        interested_branch_id: (Optional) GUID of the new Branch to link.
+    """
+    logger.info(f"Received update request for Lead ID: {lead_id}")
+
+    # --- CONFIGURATION: VERIFY THESE NAMES ---
+    # 1. Lookup Relationship Schema Names (Case Sensitive)
+    COURSE_RELATIONSHIP_SCHEMA = "zx_InterestedCourse" 
+    BRANCH_RELATIONSHIP_SCHEMA = "zx_InterestedBranch"
+
+    # 2. Entity Set Names (Plural API names)
+    COURSE_ENTITY_SET = "zx_courses"
+    BRANCH_ENTITY_SET = "zx_branchs" 
+    # -----------------------------------------
+
+    if not lead_id:
+        return {"status": "error", "message": "lead_id is mandatory for updates."}
+
+    # 1. Build the payload dynamically
+    payload = {}
+
+    if email:
+        payload["zx_emailid"] = email
+    
+    if phone:
+        if phone.isdigit() and len(phone) == 10:
+            payload["zx_mobilenumber"] = phone
+        else:
+            return {"status": "error", "message": "Phone number must be 10 digits."}
+
+    if city:
+        payload["zx_city"] = city
+
+    if dob:
+        # Format must be YYYY-MM-DD
+        payload["zx_dateofbirth"] = dob 
+
+    # 2. Handle Lookups (Linking records)
+    if interested_course_id:
+        payload[f"{COURSE_RELATIONSHIP_SCHEMA}@odata.bind"] = (
+            f"/{COURSE_ENTITY_SET}({interested_course_id})"
+        )
+
+    if interested_branch_id:
+        payload[f"{BRANCH_RELATIONSHIP_SCHEMA}@odata.bind"] = (
+            f"/{BRANCH_ENTITY_SET}({interested_branch_id})"
+        )
+
+    # 3. If payload is empty, stop here
+    if not payload:
+        return {
+            "status": "success", 
+            "message": "No fields provided to update. Record remains unchanged."
+        }
+
+    try:
+        # 4. Prepare the Request
+        access_token = await get_token()
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json",
+            "If-Match": "*"  # Matches any version (force update)
+        }
+
+        # Clean GUID (remove parens if user included them)
+        clean_id = lead_id.strip("()").strip()
+        url = f"{BASE_URL}/zx_leads({clean_id})"
+
+        logger.info(f"Patching URL: {url} | Payload: {payload}")
+
+        # 5. Execute PATCH
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.patch(url, headers=headers, json=payload)
+
+            # 204 No Content = Success
+            if response.status_code == 204:
+                return {
+                    "status": "success",
+                    "message": "Lead updated successfully",
+                    "lead_id": clean_id,
+                    "updated_fields": list(payload.keys())
+                }
+            else:
+                logger.error(f"Update failed: {response.text}")
+                return {
+                    "status": "error",
+                    "message": f"HTTP {response.status_code}: {response.text}"
+                }
+
+    except Exception as e:
+        logger.error(f"Exception in update_lead: {e}")
+        return {"status": "error", "message": str(e)}        
 
 if __name__ == "__main__":
     # Run the MCP server with HTTP transport
