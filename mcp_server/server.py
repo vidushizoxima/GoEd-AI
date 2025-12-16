@@ -34,12 +34,12 @@ TOKEN_EXPIRY = int(os.getenv("TOKEN_EXPIRY", "3600"))  # 1 hour default
 BASE_URL = os.getenv("DATAVERSE_BASE_URL")
 
 # Email Configuration
-# SMTP_HOST = os.getenv("SMTP_HOST")
-# SMTP_PORT = int(os.getenv("SMTP_PORT"))
-# SMTP_USER = os.getenv("SMTP_USER")
-# SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
-# FROM_EMAIL = os.getenv("FROM_EMAIL")
-# FROM_NAME = os.getenv("FROM_NAME")
+SMTP_HOST = os.getenv("SMTP_HOST")
+SMTP_PORT = int(os.getenv("SMTP_PORT"))
+SMTP_USER = os.getenv("SMTP_USER")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
+FROM_EMAIL = os.getenv("FROM_EMAIL")
+FROM_NAME = os.getenv("FROM_NAME")
  
  
 # Token Management Functions
