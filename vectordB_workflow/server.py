@@ -89,7 +89,7 @@ class InsertDocumentRequest(BaseModel):
     document_url: Optional[str] = Field(None, max_length=2000)
     source_type: Literal["base64", "website"]
     document_content: Optional[str] = None
-    document_type: Optional[Literal["pdf", "docx", "pptx", "png", "jpg", "jpeg"]] = None
+    document_type: Optional[Literal["pdf", "docx", "pptx"]] = None
     chunk_size: Optional[int] = Field(None, ge=100, le=5000)
     chunk_overlap: Optional[int] = Field(None, ge=0, le=1000)
 
