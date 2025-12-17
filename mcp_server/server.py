@@ -693,7 +693,52 @@ async def update_lead(
 
     except Exception as e:
         logger.error(f"Exception in update_lead: {e}")
-        return {"status": "error", "message": str(e)}        
+        return {"status": "error", "message": str(e)}   
+
+@mcp.prompt()
+async def get_prompt(prompt_id: str) -> str:
+    """
+    Retrieve a single prompt_text (system message) from PostgreSQL.
+    
+    Args:
+        prompt_id: The unique identifier of the prompt to retrieve.
+    """
+    if not prompt_id:
+        return "Error: No prompt_id provided"
+
+    global POOL
+    if POOL is None:
+        return "Database pool is not initialized"
+
+    try:
+        async with POOL.acquire() as connection:
+            logger.info(f"Retrieving prompt_id={prompt_id}")
+            
+            row = await connection.fetchrow(
+                """
+                SELECT prompt_text
+                FROM public.prompts
+                WHERE prompt_id = $1
+                ORDER BY version DESC
+                LIMIT 1
+                """,
+                prompt_id
+            )
+
+            if not row:
+                logger.info(f"Prompt not found: {prompt_id}")
+                return f"Error: Prompt not found for ID '{prompt_id}'"
+
+            prompt_text = row["prompt_text"]
+            logger.info(f"Retrieved prompt_id={prompt_id}")
+            return prompt_text
+
+    except asyncpg.PostgresError as e:
+        logger.error(f"Database error retrieving prompt_id={prompt_id}: {e}")
+        return f"Database error: {str(e)}"
+    except Exception as e:
+        logger.error(f"Unexpected error retrieving prompt_id={prompt_id}: {e}")
+        return f"Unexpected error: {str(e)}"     
 
 if __name__ == "__main__":
     # Run the MCP server with HTTP transport
