@@ -14,7 +14,7 @@ import asyncpg
 import httpx
 from dotenv import load_dotenv
 from fastmcp import FastMCP
- 
+from client import embeddings
 # Configure logger
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
@@ -149,7 +149,72 @@ async def lifespan(server: FastMCP):
 # Initialize FastMCP
 mcp = FastMCP("DB_MCP", lifespan=lifespan)
  
- 
+@mcp.tool()
+async def retrieve_documents(query: str, limit: int = 5) -> Dict[str, Any]:
+    """
+    Retrieve relevant document chunks using vector similarity search.
+    Results sorted by highest similarity score first.
+    
+    Args:
+        query: Search query text
+        limit: Number of results to return (1-5, default: 5)
+    """
+    
+    if not query or not query.strip():
+        return {"success": False, "error": "Query cannot be empty"}
+    
+    limit = max(1, min(limit, 5))  
+
+    global POOL
+    if POOL is None:
+        return {"success": False, "error": "Database not initialized"}
+
+    try:
+        # Generate embedding - client handles retries/errors
+        logger.info(f"Embedding query: '{query[:40]}...'")
+        query_embedding = await embeddings.embed_query(query)
+        embedding_str = "[" + ",".join(map(str, query_embedding)) + "]"
+
+        # Vector search
+        sql = """
+            SELECT 
+                id, document_name, document_url, document_type, content,
+                chunk_index,
+                1 - (embedding <=> $1::vector)::float as similarity_score
+            FROM education_vector_documents
+            ORDER BY embedding <=> $1::vector
+            LIMIT $2
+        """
+
+        async with POOL.acquire() as connection:
+            rows = await connection.fetch(sql, embedding_str, limit)
+
+        # Format results
+        documents = [
+            {
+                "id": str(row["id"]),
+                "document_name": row["document_name"],
+                "document_url": row["document_url"],
+                "document_type": row["document_type"],
+                "content": row["content"],
+                "chunk_index": row["chunk_index"],
+                "similarity_score": round(float(row["similarity_score"]), 4)
+            }
+            for row in rows
+        ]
+
+        logger.info(f"✓ Found {len(documents)} documents")
+        return {
+            "success": True,
+            "query": query,
+            "count": len(documents),
+            "documents": documents
+        }
+
+    except Exception as e:
+        logger.error(f"✗ Error: {e}")
+        return {"success": False, "error": str(e)}
+
 # PostgreSQL Tool
 @mcp.tool()
 async def query_postgres(query: str) -> List[Dict[str, Any]] | str:
