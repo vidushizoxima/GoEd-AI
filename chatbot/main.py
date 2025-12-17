@@ -1,5 +1,6 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
 import json
 from agent import process_query
 from client.mcp_tools import mcpserver
@@ -7,6 +8,16 @@ from state import AgentState
 from pydantic import BaseModel
 
 app = FastAPI()
+
+# Add CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # In production, replace with your frontend URL
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 state = AgentState()
 
 class QueryRequest(BaseModel):
@@ -26,7 +37,7 @@ async def get_prompt():
 
 @app.post("/chat")
 async def chat(request: QueryRequest):
-    """Stream agent response as Server-Sent Events."""
+    """Stream agent response as newline-delimited JSON."""
     
     if not request.query.strip():
         raise HTTPException(status_code=400, detail="Query cannot be empty")
@@ -39,13 +50,14 @@ async def chat(request: QueryRequest):
     async def event_generator():
         try:
             async for chunk in process_query(request.query, prompt):
-                yield f"data: {json.dumps(chunk)}\n\n"
+                # Send as newline-delimited JSON
+                yield f"{json.dumps(chunk)}\n"
         except Exception as e:
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+            yield f"{json.dumps({'error': str(e)})}\n"
     
     return StreamingResponse(
         event_generator(),
-        media_type="text/event-stream"
+        media_type="application/x-ndjson"  # Newline-delimited JSON
     )
 
 @app.get("/health")

@@ -8,7 +8,7 @@ from dotenv import load_dotenv
 load_dotenv()
 logger = logging.getLogger(__name__)
 
-
+# Embedding Client Initialization Starts Here
 class EmbeddingsClient:
     """Azure OpenAI embeddings client - lazy initialization"""
     
@@ -36,3 +36,5 @@ class EmbeddingsClient:
 
 # Global instance
 embeddings = EmbeddingsClient()
+
+# Embedding Client Initialization Ends Here

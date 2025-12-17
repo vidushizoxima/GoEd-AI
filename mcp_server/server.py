@@ -2,13 +2,9 @@ import os
 import json
 import time
 import logging
-import base64
 from contextlib import asynccontextmanager
 from typing import Any, List, Dict, Optional
 from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
-from email.mime.base import MIMEBase
-from email import encoders
 import aiosmtplib
 import asyncpg
 import httpx
@@ -150,7 +146,7 @@ async def lifespan(server: FastMCP):
 mcp = FastMCP("DB_MCP", lifespan=lifespan)
  
 @mcp.tool()
-async def retrieve_documents(query: str, limit: int = 5) -> Dict[str, Any]:
+async def get_knowledge_base(query: str, limit: int = 5) -> Dict[str, Any]:
     """
     Retrieve relevant document chunks using vector similarity search.
     Results sorted by highest similarity score first.
