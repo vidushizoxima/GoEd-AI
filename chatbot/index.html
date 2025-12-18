@@ -37,28 +37,28 @@
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             color: white;
             padding: 20px;
-            text-align: center;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
         }
 
         .header-title {
             font-size: 24px;
             font-weight: 600;
-            margin-bottom: 8px;
         }
 
-        /* New style for displaying the Session ID */
-        .session-display {
+        .session-info {
             font-size: 12px;
-            background: rgba(255, 255, 255, 0.2);
-            padding: 4px 12px;
-            border-radius: 12px;
-            display: inline-block;
-            font-family: monospace;
-            cursor: pointer;
+            opacity: 0.9;
+            text-align: right;
         }
 
-        .session-display:hover {
-            background: rgba(255, 255, 255, 0.3);
+        .session-id {
+            font-family: monospace;
+            background: rgba(255, 255, 255, 0.2);
+            padding: 4px 8px;
+            border-radius: 4px;
+            margin-top: 4px;
         }
 
         .chat-area {
@@ -74,8 +74,14 @@
         }
 
         @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(10px); }
-            to { opacity: 1; transform: translateY(0); }
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
         }
 
         .message-label {
@@ -91,7 +97,7 @@
             border-radius: 12px;
             box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
             line-height: 1.5;
-            white-space: pre-wrap; /* Preserves newlines/formatting */
+            word-wrap: break-word;
         }
 
         .user-message .message-content {
@@ -175,14 +181,21 @@
             border-radius: 8px;
             margin-bottom: 16px;
         }
+
+        .loading {
+            text-align: center;
+            color: #999;
+            font-style: italic;
+        }
     </style>
 </head>
 <body>
     <div class="container">
         <div class="header">
             <div class="header-title">Streaming Chat Assistant</div>
-            <div class="session-display" id="sessionDisplay" title="Click to copy">
-                Session: Generating...
+            <div class="session-info">
+                Session ID:
+                <div class="session-id" id="sessionIdDisplay"></div>
             </div>
         </div>
         <div class="chat-area" id="chatArea"></div>
@@ -198,37 +211,30 @@
     </div>
 
     <script>
-        // --- CONFIGURATION ---
+        // Change this URL to match your backend
         const API_URL = 'http://localhost:8000/chat';
-        // ---------------------
-
+        
         const chatArea = document.getElementById('chatArea');
         const queryInput = document.getElementById('queryInput');
         const sendBtn = document.getElementById('sendBtn');
-        const sessionDisplay = document.getElementById('sessionDisplay');
+        const sessionIdDisplay = document.getElementById('sessionIdDisplay');
         
-        // 1. Generate Session ID immediately
-        const sessionId = generateSessionId();
-        
-        // 2. Display Session ID in the UI
-        sessionDisplay.textContent = `Session: ${sessionId}`;
-        
-        // Optional: Click to copy functionality
-        sessionDisplay.onclick = () => {
-            navigator.clipboard.writeText(sessionId);
-            const originalText = sessionDisplay.textContent;
-            sessionDisplay.textContent = "Copied!";
-            setTimeout(() => sessionDisplay.textContent = originalText, 1000);
-        };
-
         let isStreaming = false;
+        let sessionId = null;
 
-        function generateSessionId() {
-            return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
-                const r = Math.random() * 16 | 0;
-                const v = c == 'x' ? r : (r & 0x3 | 0x8);
-                return v.toString(16);
-            });
+        // Generate or retrieve session ID
+        function initializeSession() {
+            // Try to get from localStorage
+            sessionId = localStorage.getItem('chatSessionId');
+            
+            // If not found, generate new one
+            if (!sessionId) {
+                sessionId = 'session_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+                localStorage.setItem('chatSessionId', sessionId);
+            }
+            
+            // Display session ID
+            sessionIdDisplay.textContent = sessionId;
         }
 
         function addMessage(content, isUser = false) {
@@ -263,14 +269,12 @@
             const query = queryInput.value.trim();
             if (!query || isStreaming) return;
 
-            // Add user message to UI
             addMessage(query, true);
             queryInput.value = '';
             
             isStreaming = true;
             sendBtn.disabled = true;
 
-            // Prepare assistant message container
             const assistantContentDiv = addMessage('');
             const cursor = document.createElement('span');
             cursor.className = 'cursor';
@@ -282,10 +286,9 @@
                     headers: {
                         'Content-Type': 'application/json',
                     },
-                    // 3. Send session_id in the body
                     body: JSON.stringify({ 
                         query: query,
-                        session_id: sessionId 
+                        session_id: sessionId  // ✓ CRITICAL: Include session_id
                     })
                 });
 
@@ -303,47 +306,41 @@
 
                     buffer += decoder.decode(value, { stream: true });
                     const lines = buffer.split('\n');
-                    buffer = lines.pop(); // Keep incomplete line in buffer
+                    buffer = lines.pop();
 
                     for (const line of lines) {
                         if (line.trim()) {
                             try {
-                                let jsonStr = line;
-                                if (line.startsWith('data: ')) {
-                                    jsonStr = line.substring(6);
-                                }
+                                // Parse NDJSON format (each line is valid JSON)
+                                const data = JSON.parse(line);
                                 
-                                const data = JSON.parse(jsonStr);
-                                
-                                // Handle different possible response keys
-                                let token = data.answer || data.content || data.token;
-                                
-                                if (token) {
-                                    const textNode = document.createTextNode(token);
+                                if (data.type === 'token' && data.content) {
+                                    // Add token to message
+                                    const textNode = document.createTextNode(data.content);
                                     assistantContentDiv.insertBefore(textNode, cursor);
-                                } else if (data.error) {
-                                    throw new Error(data.error);
+                                    chatArea.scrollTop = chatArea.scrollHeight;
+                                } else if (data.type === 'error') {
+                                    throw new Error(data.content || 'Unknown error');
+                                } else if (data.done) {
+                                    // Stream complete
+                                    break;
                                 }
-                                
-                                chatArea.scrollTop = chatArea.scrollHeight;
-
                             } catch (e) {
-                                console.error('Error parsing chunk:', e, line);
+                                console.error('Error parsing JSON:', e, 'Line:', line);
                             }
                         }
                     }
                 }
-                
-                cursor.remove();
+
+                // Remove cursor when done
+                if (cursor.parentElement) {
+                    cursor.remove();
+                }
 
             } catch (error) {
                 console.error('Error:', error);
                 showError(error.message);
-                if (assistantContentDiv.innerText.trim() === '') {
-                    assistantContentDiv.parentElement.remove();
-                } else {
-                    cursor.remove();
-                }
+                assistantContentDiv.parentElement.remove();
             } finally {
                 isStreaming = false;
                 sendBtn.disabled = false;
@@ -351,7 +348,8 @@
             }
         }
 
-        // Focus input on load
+        // Initialize on page load
+        initializeSession();
         queryInput.focus();
     </script>
 </body>
