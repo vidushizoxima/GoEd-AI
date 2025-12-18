@@ -9,7 +9,7 @@ async def get_agent(prompt: str, session_id: str):
     client = await mcpserver()
     tools = await client.get_tools()
     
-    selected_tool_names = ["update_lead"]
+    selected_tool_names = ["update_lead","check_lead","create_lead","send_email","get_knowledge_base "]
     selected_tools = [tool for tool in tools if tool.name in selected_tool_names]
     
     # Load session context from Redis
