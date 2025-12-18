@@ -27,7 +27,7 @@ class RedisConnectionPool:
                 socket_connect_timeout=5,
                 decode_responses=True,
                 max_connections=50,
-                health_check_interval=30  # Health check every 30s
+                health_check_interval=30
             )
             
             # Verify connection
@@ -63,18 +63,62 @@ class RedisMessageManager:
         self.summary_key = f"transcript:summary:{session_id}"
         self.message_count_key = f"transcript:count:{session_id}"
         self.summary_index_key = f"transcript:summary_index:{session_id}"
+        self.session_metadata_key = f"session:metadata:{session_id}"
+        self.token_stats_key = f"session:tokens:{session_id}"
+        self.tool_usage_key = f"session:tools:{session_id}"
         
         # Configuration
         self.max_messages_before_summary = 5
         self.ttl = 86400 * 7  # 7 days
+        
+        # Initialize session metadata if new
+        self._initialize_session()
     
-    async def add_message(self, role: str, content: str) -> Dict:
-        """Add message to session transcript and trigger summarization if needed."""
+    def _initialize_session(self):
+        """Initialize session metadata on first use."""
+        if not self.redis.exists(self.session_metadata_key):
+            metadata = {
+                "created_at": datetime.now().isoformat(),
+                "last_activity": datetime.now().isoformat()
+            }
+            self.redis.setex(
+                self.session_metadata_key,
+                self.ttl,
+                json.dumps(metadata)
+            )
+    
+    def _update_last_activity(self):
+        """Update last activity timestamp."""
+        try:
+            metadata_json = self.redis.get(self.session_metadata_key)
+            if metadata_json:
+                metadata = json.loads(metadata_json)
+                metadata["last_activity"] = datetime.now().isoformat()
+                self.redis.setex(
+                    self.session_metadata_key,
+                    self.ttl,
+                    json.dumps(metadata)
+                )
+        except Exception as e:
+            print(f"Error updating last activity: {e}")
+    
+    def _estimate_tokens(self, text: str) -> int:
+        """Rough token estimation (1 token ≈ 4 characters)."""
+        return len(text) // 4
+    
+    async def add_message(self, role: str, content: str, token_count: Optional[int] = None) -> Dict:
+        """Add message to session transcript and track tokens."""
         message = {
             "timestamp": datetime.now().isoformat(),
             "role": role,
             "content": content
         }
+        
+        # Estimate or use provided token count
+        if token_count is None:
+            token_count = self._estimate_tokens(content)
+        
+        message["tokens"] = token_count
         
         # Get current transcript
         messages = self.get_full_transcript()
@@ -87,9 +131,15 @@ class RedisMessageManager:
             json.dumps(messages)
         )
         
+        # Update token statistics
+        self._update_token_stats(role, token_count)
+        
         # Increment message counter
         count = self.redis.incr(self.message_count_key)
         self.redis.expire(self.message_count_key, self.ttl)
+        
+        # Update last activity
+        self._update_last_activity()
         
         # Check if summarization needed
         summary_index = int(self.redis.get(self.summary_index_key) or 0)
@@ -99,6 +149,54 @@ class RedisMessageManager:
             await self.summarize_messages(messages, summary_index)
         
         return message
+    
+    def _update_token_stats(self, role: str, token_count: int):
+        """Update cumulative token statistics."""
+        try:
+            stats_json = self.redis.get(self.token_stats_key)
+            if stats_json:
+                stats = json.loads(stats_json)
+            else:
+                stats = {
+                    "total_input": 0,
+                    "total_output": 0,
+                    "user_messages": 0,
+                    "assistant_messages": 0
+                }
+            
+            if role == "user":
+                stats["total_input"] += token_count
+                stats["user_messages"] += 1
+            elif role == "assistant":
+                stats["total_output"] += token_count
+                stats["assistant_messages"] += 1
+            
+            self.redis.setex(
+                self.token_stats_key,
+                self.ttl,
+                json.dumps(stats)
+            )
+        except Exception as e:
+            print(f"Error updating token stats: {e}")
+    
+    def track_tool_usage(self, tool_name: str):
+        """Track tool usage in session."""
+        try:
+            tools_json = self.redis.get(self.tool_usage_key)
+            if tools_json:
+                tools = json.loads(tools_json)
+            else:
+                tools = {}
+            
+            tools[tool_name] = tools.get(tool_name, 0) + 1
+            
+            self.redis.setex(
+                self.tool_usage_key,
+                self.ttl,
+                json.dumps(tools)
+            )
+        except Exception as e:
+            print(f"Error tracking tool usage: {e}")
     
     def get_full_transcript(self) -> List[Dict]:
         """Retrieve complete session transcript from Redis."""
@@ -205,39 +303,72 @@ Keep it factual and concise."""
             print(f"✅ Summarized {len(messages_to_summarize)} messages for session {self.session_id}")
         
         except Exception as e:
-            # Log error but don't crash - summarization is non-critical
             print(f"⚠️ Summarization error for session {self.session_id}: {e}")
     
-    def get_full_transcript_display(self) -> str:
-        """Get formatted transcript for display/export."""
-        messages = self.get_full_transcript()
-        if not messages:
-            return "No messages in this session."
-        
-        formatted = []
-        for msg in messages:
-            timestamp = msg.get('timestamp', 'unknown')
-            role = msg['role'].upper()
-            content = msg['content']
-            formatted.append(f"[{timestamp}] {role}:\n{content}\n")
-        
-        return "\n".join(formatted)
-    
-    def get_session_stats(self) -> Dict:
-        """Get session statistics from Redis."""
+    def get_session_analytics(self) -> Dict:
+        """Get comprehensive session analytics."""
         try:
-            message_count = int(self.redis.get(self.message_count_key) or 0)
-            summary_index = int(self.redis.get(self.summary_index_key) or 0)
+            # Get metadata
+            metadata_json = self.redis.get(self.session_metadata_key)
+            metadata = json.loads(metadata_json) if metadata_json else {}
+            
+            # Get token stats
+            token_stats_json = self.redis.get(self.token_stats_key)
+            token_stats = json.loads(token_stats_json) if token_stats_json else {
+                "total_input": 0,
+                "total_output": 0,
+                "user_messages": 0,
+                "assistant_messages": 0
+            }
+            
+            # Get tool usage
+            tools_json = self.redis.get(self.tool_usage_key)
+            tools = json.loads(tools_json) if tools_json else {}
+            
+            # Calculate totals and averages
+            total_tokens = token_stats["total_input"] + token_stats["total_output"]
+            total_messages = token_stats["user_messages"] + token_stats["assistant_messages"]
+            
+            # Calculate duration
+            duration_minutes = 0
+            if metadata.get("created_at") and metadata.get("last_activity"):
+                created = datetime.fromisoformat(metadata["created_at"])
+                last = datetime.fromisoformat(metadata["last_activity"])
+                duration_minutes = int((last - created).total_seconds() / 60)
             
             return {
                 "session_id": self.session_id,
-                "total_messages": message_count,
-                "messages_since_summary": message_count - summary_index,
-                "has_summary": bool(self.redis.get(self.summary_key)),
-                "transcript_size_bytes": len(self.get_full_transcript_display())
+                "created_at": metadata.get("created_at"),
+                "last_activity": metadata.get("last_activity"),
+                "duration_minutes": duration_minutes,
+                
+                "messages": {
+                    "total": total_messages,
+                    "user_messages": token_stats["user_messages"],
+                    "assistant_messages": token_stats["assistant_messages"]
+                },
+                
+                "tokens": {
+                    "total_input": token_stats["total_input"],
+                    "total_output": token_stats["total_output"],
+                    "total": total_tokens,
+                    "average_per_message": int(total_tokens / total_messages) if total_messages > 0 else 0
+                },
+                
+                "memory": {
+                    "has_summary": bool(self.redis.get(self.summary_key)),
+                    "messages_since_last_summary": int(self.redis.get(self.message_count_key) or 0) - int(self.redis.get(self.summary_index_key) or 0),
+                    "transcript_size_kb": len(json.dumps(self.get_full_transcript())) // 1024
+                },
+                
+                "tools": {
+                    "total_calls": sum(tools.values()),
+                    "tools_used": list(tools.keys()),
+                    "usage_breakdown": tools
+                }
             }
-        except redis.RedisError as e:
-            print(f"Error retrieving session stats: {e}")
+        except Exception as e:
+            print(f"Error getting session analytics: {e}")
             return {"error": str(e)}
     
     def clear_session(self):
@@ -247,7 +378,10 @@ Keep it factual and concise."""
                 self.full_transcript_key,
                 self.summary_key,
                 self.message_count_key,
-                self.summary_index_key
+                self.summary_index_key,
+                self.session_metadata_key,
+                self.token_stats_key,
+                self.tool_usage_key
             ]
             if keys_to_delete:
                 self.redis.delete(*keys_to_delete)

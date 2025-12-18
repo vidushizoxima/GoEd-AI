@@ -11,16 +11,16 @@ from client.mcp_tools import mcpserver
 from state import AgentState
 from client.memory_manager import RedisMessageManager
 
-# 2. Define the lifespan context manager
+# =========================
+# LIFESPAN & APP SETUP
+# =========================
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     yield
     RedisMessageManager.close_redis()
 
-# 3. Pass lifespan to the app
 app = FastAPI(lifespan=lifespan)
 
-# Add CORS middleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -31,10 +31,16 @@ app.add_middleware(
 
 state = AgentState()
 
+# =========================
+# REQUEST MODELS
+# =========================
 class ChatRequest(BaseModel):
     query: str
     session_id: str
 
+# =========================
+# HELPER FUNCTIONS
+# =========================
 async def get_prompt():
     """Fetch prompt from MCP if not cached."""
     if state.prompt is None:
@@ -47,6 +53,9 @@ async def get_prompt():
         state.prompt = prompt_response[0].content
     return state.prompt
 
+# =========================
+# CORE ENDPOINTS
+# =========================
 @app.post("/chat")
 async def chat(request: ChatRequest):
     """Stream agent response with Redis session storage."""
@@ -78,41 +87,6 @@ async def chat(request: ChatRequest):
         media_type="application/x-ndjson"
     )
 
-@app.get("/session/{session_id}/transcript")
-async def get_transcript(session_id: str):
-    """Get complete session transcript from Redis."""
-    try:
-        manager = RedisMessageManager(session_id)
-        return {
-            "session_id": session_id,
-            "transcript": manager.get_full_transcript(),
-            "summary": manager.redis.get(f"transcript:summary:{session_id}") or None
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.get("/session/{session_id}/context")
-async def get_session_context(session_id: str):
-    """Get formatted context for session from Redis."""
-    try:
-        manager = RedisMessageManager(session_id)
-        return {
-            "session_id": session_id,
-            "context": manager.get_context(),
-            **manager.get_session_stats()
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-@app.get("/session/{session_id}/stats")
-async def get_session_stats(session_id: str):
-    """Get session statistics from Redis."""
-    try:
-        manager = RedisMessageManager(session_id)
-        return manager.get_session_stats()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
 @app.get("/health")
 async def health_check():
     """Health check endpoint."""
@@ -123,6 +97,58 @@ async def health_check():
     except Exception as e:
         return {"status": "unhealthy", "redis": str(e)}
 
+# =========================
+# ANALYTICS ENDPOINTS
+# =========================
+@app.get("/session/{session_id}/transcript")
+async def get_transcript(session_id: str):
+    """Get complete conversation history with messages and summary."""
+    try:
+        manager = RedisMessageManager(session_id)
+        transcript = manager.get_full_transcript()
+        summary = manager.redis.get(f"transcript:summary:{session_id}")
+        
+        return {
+            "session_id": session_id,
+            "messages": transcript,
+            "message_count": len(transcript),
+            "summary": summary if summary else None
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/session/{session_id}/analytics")
+async def get_session_analytics(session_id: str):
+    """Get comprehensive session analytics including tokens, messages, and tool usage."""
+    try:
+        manager = RedisMessageManager(session_id)
+        analytics = manager.get_session_analytics()
+        
+        if "error" in analytics:
+            raise HTTPException(status_code=500, detail=analytics["error"])
+        
+        return analytics
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.delete("/session/{session_id}")
+async def clear_session(session_id: str):
+    """Clear all session data."""
+    try:
+        manager = RedisMessageManager(session_id)
+        manager.clear_session()
+        return {
+            "status": "success",
+            "message": f"Session {session_id} cleared successfully"
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+# =========================
+# SERVER
+# =========================
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
