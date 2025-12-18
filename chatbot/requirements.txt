@@ -1,7 +1,9 @@
 python-dotenv
 fastapi
+uvicorn
 langchain
 langchain_openai
 langchain_community
 langchain_mcp_adapters
+redis
 tiktoken
