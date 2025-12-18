@@ -55,6 +55,7 @@ async def process_query(query: str, prompt: str, session_id: str):
     ✓ stream_mode="messages" returns tuples of (token, metadata)
     ✓ Extracts usage_metadata ONCE from final AIMessage only
     ✓ State automatically persisted by LangGraph
+    ✓ Token counts stored atomically in Redis Hashes
     
     Args:
         query: User query string
@@ -69,12 +70,12 @@ async def process_query(query: str, prompt: str, session_id: str):
     # Store user message in Redis (for analytics only, not source of truth)
     await message_manager.add_message("user", query)
     
+    # ✅ DEFINE THESE BEFORE THE LOOP (not inside it)
     full_response = ""
     usage_metadata = None
-    
-    # ✓ Add config with thread_id for streaming and persistence
     config = {"configurable": {"thread_id": session_id}}
     
+    # ✅ Use astream for non-blocking streaming
     async for token, metadata in agent.astream(
         {"messages": [{"role": "user", "content": query}]},
         config=config,
@@ -89,12 +90,15 @@ async def process_query(query: str, prompt: str, session_id: str):
                 "node": metadata.get('langgraph_node', 'model')
             }
         
+        # Extract usage metadata from AIMessage
         if isinstance(token, AIMessage) and token.usage_metadata:
             usage_metadata = token.usage_metadata
     
+    # ✅ NOW THESE VARIABLES ARE ACCESSIBLE (defined before loop)
     # Store assistant response in Redis with exact token counts from LLM
+    # Token stats are updated atomically using Redis Hashes (HINCRBY)
     await message_manager.add_message(
         "assistant", 
         full_response, 
-        usage_metadata=usage_metadata  # ✓ Exact counts, extracted once
+        usage_metadata=usage_metadata
     )
