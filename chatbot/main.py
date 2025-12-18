@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 import json
@@ -61,66 +61,20 @@ async def get_prompt():
     return state.prompt
 
 
-async def summarize_in_background(session_id: str, response_text: str):
-    """
-    Summarize conversation in background without blocking response.
-    
-    Runs asynchronously after streaming completes.
-    """
-    try:
-        from client.config import llm
-        from langchain_core.messages import HumanMessage
-        
-        manager = RedisMessageManager(session_id)
-        
-        # Get existing summary
-        existing_summary_key = f"transcript:summary:{session_id}"
-        existing_summary = manager.redis.get(existing_summary_key)
-        if existing_summary:
-            existing_summary = existing_summary
-        else:
-            existing_summary = "No previous summary"
-        
-        # Create summarization prompt
-        summary_prompt = f"""You are a concise conversation summarizer. Combine the existing summary with new messages.
-
-Existing Summary:
-{existing_summary}
-
-New Response:
-{response_text}...
-
-Provide a brief summary (2-3 sentences max) capturing key points and actions.
-Keep it factual and concise."""
-        
-        # Call LLM for summarization (non-blocking)
-        response = await llm.ainvoke([HumanMessage(content=summary_prompt)])
-        summary = response.content
-        
-        # Store summarized version in Redis with TTL
-        manager.redis.setex(
-            existing_summary_key,
-            86400 * 2,  # 2 days
-            summary
-        )
-        
-        print(f"✅ Background summarization done for {session_id}")
-    
-    except Exception as e:
-        print(f"⚠️ Background summarization error: {e}")
-
-
 # ==================== CORE ENDPOINTS ====================
 
 @app.post("/chat")
-async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
+async def chat(request: ChatRequest):
     """
     Stream agent response with Redis session storage.
     
-    - Uses astream() for non-blocking streaming
-    - State automatically persisted by LangGraph
-    - Analytics tracked in Redis with exact token counts from LLM
-    - Summarization runs in background
+    ✓ Uses astream() for non-blocking streaming
+    ✓ stream_mode="messages" returns (token, metadata) tuples
+    ✓ Extracts usage_metadata ONCE from final AIMessage
+    ✓ State automatically persisted by LangGraph
+    ✓ Analytics tracked in Redis with exact token counts
+    ✓ Summarization triggered ONCE every 5 messages (not after every response)
+    ✓ Background summarization handled by memory_manager (NO DUPLICATION)
     """
 
     if not request.query.strip():
@@ -153,13 +107,11 @@ async def chat(request: ChatRequest, background_tasks: BackgroundTasks):
                 
                 yield f"{json.dumps(chunk)}\n"
 
-            # Queue summarization in background (non-blocking)
-            if full_response:
-                background_tasks.add_task(
-                    summarize_in_background,
-                    request.session_id,
-                    full_response
-                )
+            # ✓ NO BACKGROUND TASKS HERE
+            # Summarization is handled automatically by RedisMessageManager.add_message()
+            # - Triggered ONCE every 5 messages (not after every response)
+            # - Uses asyncio.create_task() for non-blocking background execution
+            # - NO DUPLICATION with memory_manager logic
 
         except Exception as e:
             yield f"{json.dumps({'error': str(e)})}\n"
@@ -189,7 +141,7 @@ async def get_transcript(session_id: str):
     try:
         manager = RedisMessageManager(session_id)
         transcript = manager.get_full_transcript()
-        summary = manager.redis.get(f"transcript:summary:{session_id}")
+        summary = manager.redis.get(f"summary:{session_id}")
 
         return {
             "session_id": session_id,

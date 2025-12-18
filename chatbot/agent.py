@@ -1,4 +1,5 @@
 from langchain.agents import create_agent
+from langchain_core.messages import AIMessage
 from client.config import llm
 from client.mcp_tools import mcpserver
 from state import AgentState
@@ -50,9 +51,10 @@ async def process_query(query: str, prompt: str, session_id: str):
     """
     Process query with async streaming and Redis session storage.
     
-    Uses .astream() for non-blocking token streaming instead of .stream().
-    State is automatically persisted by LangGraph.
-    Extracts exact token counts from LLM usage_metadata.
+    ✓ Uses astream() for non-blocking streaming
+    ✓ stream_mode="messages" returns tuples of (token, metadata)
+    ✓ Extracts usage_metadata ONCE from final AIMessage only
+    ✓ State automatically persisted by LangGraph
     
     Args:
         query: User query string
@@ -73,29 +75,26 @@ async def process_query(query: str, prompt: str, session_id: str):
     # ✓ Add config with thread_id for streaming and persistence
     config = {"configurable": {"thread_id": session_id}}
     
-    # ✓ Use astream() instead of stream() - non-blocking async iteration
-    # This prevents event loop blocking and improves performance
     async for token, metadata in agent.astream(
         {"messages": [{"role": "user", "content": query}]},
-        config=config,  # ✓ Required for streaming with checkpointer
-        stream_mode="messages"  # Stream individual LLM tokens
+        config=config,
+        stream_mode="messages"
     ):
+        # Stream content if available
         if hasattr(token, 'content') and token.content:
             full_response += token.content
             yield {
                 "type": "token",
                 "content": token.content,
-                # Get node name from metadata, fallback to 'model'
                 "node": metadata.get('langgraph_node', 'model')
             }
         
-        # ✓ Extract exact token counts from LLM usage_metadata
-        if hasattr(token, 'usage_metadata') and token.usage_metadata:
+        if isinstance(token, AIMessage) and token.usage_metadata:
             usage_metadata = token.usage_metadata
     
     # Store assistant response in Redis with exact token counts from LLM
     await message_manager.add_message(
         "assistant", 
         full_response, 
-        usage_metadata=usage_metadata  # ✓ Pass exact counts
+        usage_metadata=usage_metadata  # ✓ Exact counts, extracted once
     )

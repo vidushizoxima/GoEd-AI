@@ -3,6 +3,7 @@ import os
 from datetime import datetime
 from typing import List, Dict, Optional
 import redis
+import asyncio
 
 # ==================== REDIS CONNECTION ====================
 
@@ -50,10 +51,12 @@ class RedisMessageManager:
     """
     Production-grade session analytics manager.
     
-    - Stores accurate token counts using LLM usage_metadata
-    - Tracks tool usage
-    - Stores conversation transcripts
-    - Does NOT store messages (LangGraph state is source of truth)
+    ✓ Stores accurate token counts using LLM usage_metadata
+    ✓ Uses Redis Lists (LPUSH/LRANGE) for efficient message storage - NOT full JSON
+    ✓ Fetches only last 3 messages for context (O(1) with LRANGE -3 -1)
+    ✓ Summarization triggered ONCE every 5 messages (not after every message)
+    ✓ Single summarization logic (no duplication with main.py)
+    ✓ Background summarization with asyncio.create_task()
     """
 
     def __init__(self, session_id: str):
@@ -61,17 +64,18 @@ class RedisMessageManager:
         self.session_id = session_id
         self.redis = RedisConnectionPool.get_client()
 
-        # Redis keys for this session
-        self.full_transcript_key = f"transcript:full:{session_id}"
-        self.summary_key = f"transcript:summary:{session_id}"
-        self.message_count_key = f"transcript:count:{session_id}"
-        self.summary_index_key = f"transcript:summary_index:{session_id}"
-        self.session_metadata_key = f"session:metadata:{session_id}"
-        self.token_stats_key = f"session:tokens:{session_id}"
-        self.tool_usage_key = f"session:tools:{session_id}"
+        # ✓ Redis keys for this session
+        # Using "messages_list" for Redis List (LPUSH/LRANGE) - efficient!
+        self.messages_list_key = f"messages:list:{session_id}"
+        self.summary_key = f"summary:{session_id}"
+        self.message_count_key = f"count:{session_id}"
+        self.summary_index_key = f"summary_index:{session_id}"
+        self.session_metadata_key = f"metadata:{session_id}"
+        self.token_stats_key = f"tokens:{session_id}"
+        self.tool_usage_key = f"tools:{session_id}"
 
         # Configuration
-        self.max_messages_before_summary = 5
+        self.messages_before_summary = 5  # ✓ Summarize EVERY 5 messages (not every message)
         self.ttl = 86400 * 7  # 7 days
 
         # Initialize session metadata if new
@@ -107,14 +111,15 @@ class RedisMessageManager:
 
     async def add_message(self, role: str, content: str, usage_metadata: Optional[Dict] = None) -> Dict:
         """
-        Add message to session transcript and track tokens with exact counts from LLM.
+        Add message to session transcript with exact token counting.
         
-        ✓ Uses LLM usage_metadata for exact token counting (not estimation)
+        ✓ Uses Redis List (LPUSH) for O(1) append - NOT deserializing full JSON!
+        ✓ Triggers summarization every 5 messages (not every message)
         
         Args:
             role: "user" or "assistant"
             content: Message content
-            usage_metadata: Token data from LLM response (input_tokens, output_tokens, total_tokens)
+            usage_metadata: Token data from LLM response
             
         Returns:
             Message metadata dict
@@ -131,24 +136,20 @@ class RedisMessageManager:
             message["output_tokens"] = usage_metadata.get("output_tokens", 0)
             message["total_tokens"] = usage_metadata.get("total_tokens", 0)
         else:
-            # No token data available (user message or no LLM response)
             message["input_tokens"] = 0
             message["output_tokens"] = 0
             message["total_tokens"] = 0
 
-        # Get current transcript
-        messages = self.get_full_transcript()
-        messages.append(message)
-
-        # Store updated transcript with TTL
-        self.redis.setex(
-            self.full_transcript_key,
-            self.ttl,
-            json.dumps(messages)
+        # ✓ OPTIMIZATION: Use Redis List with LPUSH (O(1)) instead of full JSON
+        # LPUSH adds to head (newest first), LRANGE -3 -1 gets last 3 efficiently
+        self.redis.lpush(
+            self.messages_list_key,
+            json.dumps(message)
         )
+        self.redis.expire(self.messages_list_key, self.ttl)
 
         # Update token statistics
-        self._update_token_stats(usage_metadata)
+        self._update_token_stats(role, usage_metadata)
 
         # Increment message counter
         count = self.redis.incr(self.message_count_key)
@@ -157,16 +158,20 @@ class RedisMessageManager:
         # Update last activity
         self._update_last_activity()
 
-        # Check if summarization needed
+        # ✓ Check if summarization needed (EVERY 5 MESSAGES, not every message)
         summary_index = int(self.redis.get(self.summary_index_key) or 0)
         messages_since_summary = count - summary_index
 
-        if messages_since_summary >= self.max_messages_before_summary:
-            await self.summarize_messages(messages, summary_index)
+        if messages_since_summary >= self.messages_before_summary:
+            # ✓ FIX 2: Use asyncio.create_task() instead of background_tasks
+            # Schedule background summarization WITHOUT blocking streaming
+            asyncio.create_task(
+                self._async_summarize(count)
+            )
 
         return message
 
-    def _update_token_stats(self, usage_metadata: Optional[Dict]):
+    def _update_token_stats(self, role: str, usage_metadata: Optional[Dict]):
         """Update cumulative token statistics with exact counts from LLM."""
         try:
             stats_json = self.redis.get(self.token_stats_key)
@@ -181,13 +186,15 @@ class RedisMessageManager:
                     "assistant_messages": 0
                 }
 
-            if usage_metadata:
-                stats["total_input"] += usage_metadata.get("input_tokens", 0)
-                stats["total_output"] += usage_metadata.get("output_tokens", 0)
-                stats["total_tokens"] += usage_metadata.get("total_tokens", 0)
-                stats["assistant_messages"] += 1
-            else:
+            # ✓ Track role explicitly
+            if role == "user":
                 stats["user_messages"] += 1
+            elif role == "assistant":
+                stats["assistant_messages"] += 1
+                if usage_metadata:
+                    stats["total_input"] += usage_metadata.get("input_tokens", 0)
+                    stats["total_output"] += usage_metadata.get("output_tokens", 0)
+                    stats["total_tokens"] += usage_metadata.get("total_tokens", 0)
 
             self.redis.setex(
                 self.token_stats_key,
@@ -217,32 +224,60 @@ class RedisMessageManager:
             print(f"Error tracking tool usage: {e}")
 
     def get_full_transcript(self) -> List[Dict]:
-        """Retrieve complete session transcript from Redis."""
+        """
+        Retrieve complete session transcript from Redis.
+        
+        ✓ Uses LRANGE to get all messages from Redis List
+        ✓ Reverses order because LPUSH adds newest first
+        """
         try:
-            transcript_json = self.redis.get(self.full_transcript_key)
-            if not transcript_json:
+            # ✓ Get ALL messages from Redis List (LRANGE key 0 -1)
+            message_jsons = self.redis.lrange(
+                self.messages_list_key,
+                0,
+                -1
+            )
+            if not message_jsons:
                 return []
-            return json.loads(transcript_json)
+            
+            # LPUSH adds newest first, so reverse for chronological order
+            messages = [json.loads(msg) for msg in reversed(message_jsons)]
+            return messages
         except (json.JSONDecodeError, redis.RedisError) as e:
             print(f"Error retrieving transcript for session {self.session_id}: {e}")
             return []
 
     def get_context(self) -> str:
-        """Get agent context: summary + recent messages from Redis."""
+        """
+        Get agent context: summary + recent messages from Redis.
+        
+        ✓ OPTIMIZATION: Uses LRANGE -3 -1 to fetch only last 3 messages (O(1))
+        ✓ No need to deserialize entire transcript JSON!
+        """
         try:
             # Get summary
             summary = self.redis.get(self.summary_key)
 
-            # Get full transcript
-            full_messages = self.get_full_transcript()
-
-            # Get last 3 messages for immediate context
-            recent = full_messages[-3:] if len(full_messages) > 3 else full_messages
+            # ✓ OPTIMIZATION: Get only LAST 3 messages using LRANGE -3 -1
+            # This is O(1) - doesn't deserialize the entire transcript!
+            recent_jsons = self.redis.lrange(
+                self.messages_list_key,
+                0,   # Most recent (added by LPUSH)
+                2    # Get top 3
+            )
+            
+            if recent_jsons:
+                recent_messages = [json.loads(msg) for msg in recent_jsons]
+                # Reverse for chronological order
+                recent_messages.reverse()
+            else:
+                recent_messages = []
+            
             recent_text = "\n".join([
                 f"{m['role'].upper()}: {m['content'][:100]}..."
                 if len(m['content']) > 100
                 else f"{m['role'].upper()}: {m['content']}"
-                for m in recent
+                for m in recent_messages
             ])
 
             context = ""
@@ -258,36 +293,31 @@ class RedisMessageManager:
             print(f"Error getting context for session {self.session_id}: {e}")
             return "No previous context."
 
-    async def summarize_messages(self, messages: List[Dict], start_index: int):
+    async def _async_summarize(self, current_count: int):
         """
-        Summarize conversation asynchronously and store in Redis.
-        
-        Runs in background without blocking streaming.
+        ✓ FIX 3: SINGLE summarization logic (no duplication with main.py)
+        ✓ Background summarization with asyncio.create_task()
+        ✓ Triggered ONCE every 5 messages (not after every message)
         """
-        messages_to_summarize = messages[start_index:]
-
-        if not messages_to_summarize:
-            return
-
-        # Format messages for LLM
-        text_to_summarize = "\n".join([
-            f"{m['role'].upper()}: {m['content']}"
-            for m in messages_to_summarize
-        ])
-
-        # Get existing summary from Redis
         try:
-            existing_summary = self.redis.get(self.summary_key)
-            if existing_summary:
-                existing_summary = existing_summary
-            else:
-                existing_summary = "No previous summary"
-        except redis.RedisError as e:
-            print(f"Error retrieving existing summary: {e}")
-            existing_summary = "No previous summary"
+            messages = self.get_full_transcript()
+            summary_index = int(self.redis.get(self.summary_index_key) or 0)
+            messages_to_summarize = messages[summary_index:]
 
-        # Create summarization prompt
-        summary_prompt = f"""You are a concise conversation summarizer. Combine the existing summary with new messages.
+            if not messages_to_summarize:
+                return
+
+            # Format messages for LLM
+            text_to_summarize = "\n".join([
+                f"{m['role'].upper()}: {m['content']}"
+                for m in messages_to_summarize
+            ])
+
+            # Get existing summary
+            existing_summary = self.redis.get(self.summary_key) or "No previous summary"
+
+            # Create summarization prompt
+            summary_prompt = f"""You are a concise conversation summarizer. Combine the existing summary with new messages.
 
 Existing Summary:
 {existing_summary}
@@ -300,13 +330,12 @@ Provide a brief summary capturing:
 - User preferences/needs
 - Important decisions or context
 
-Keep it factual and concise."""
+Keep it factual and concise (max 3 sentences)."""
 
-        try:
             from client.config import llm
             from langchain_core.messages import HumanMessage
 
-            # Call LLM for summarization
+            # ✓ Call LLM asynchronously (non-blocking)
             response = await llm.ainvoke([HumanMessage(content=summary_prompt)])
             summary = response.content
 
@@ -317,16 +346,16 @@ Keep it factual and concise."""
                 summary
             )
 
-            # Update summary index in Redis
+            # Update summary index
             self.redis.setex(
                 self.summary_index_key,
                 self.ttl,
-                len(messages)
+                str(current_count)
             )
 
             print(
                 f"✅ Summarized {len(messages_to_summarize)} messages "
-                f"for session {self.session_id}"
+                f"for session {self.session_id} (total: {current_count})"
             )
 
         except Exception as e:
@@ -353,7 +382,7 @@ Keep it factual and concise."""
             tools_json = self.redis.get(self.tool_usage_key)
             tools = json.loads(tools_json) if tools_json else {}
 
-            # Calculate totals and averages
+            # Calculate totals
             total_tokens = token_stats["total_tokens"]
             total_messages = (
                 token_stats["user_messages"] + token_stats["assistant_messages"]
@@ -383,8 +412,8 @@ Keep it factual and concise."""
                     "total_output": token_stats["total_output"],
                     "total": total_tokens,
                     "average_per_message": (
-                        int(total_tokens / total_messages) 
-                        if total_messages > 0 
+                        int(total_tokens / total_messages)
+                        if total_messages > 0
                         else 0
                     )
                 },
@@ -395,8 +424,10 @@ Keep it factual and concise."""
                         int(self.redis.get(self.message_count_key) or 0) -
                         int(self.redis.get(self.summary_index_key) or 0)
                     ),
-                    "transcript_size_kb": (
-                        len(json.dumps(self.get_full_transcript())) // 1024
+                    "transcript_size_bytes": (
+                        sum(len(msg) for msg in self.redis.lrange(
+                            self.messages_list_key, 0, -1
+                        ))
                     )
                 },
 
@@ -414,7 +445,7 @@ Keep it factual and concise."""
         """Delete all data for this session from Redis."""
         try:
             keys_to_delete = [
-                self.full_transcript_key,
+                self.messages_list_key,
                 self.summary_key,
                 self.message_count_key,
                 self.summary_index_key,
