@@ -38,8 +38,27 @@
             color: white;
             padding: 20px;
             text-align: center;
+        }
+
+        .header-title {
             font-size: 24px;
             font-weight: 600;
+            margin-bottom: 8px;
+        }
+
+        /* New style for displaying the Session ID */
+        .session-display {
+            font-size: 12px;
+            background: rgba(255, 255, 255, 0.2);
+            padding: 4px 12px;
+            border-radius: 12px;
+            display: inline-block;
+            font-family: monospace;
+            cursor: pointer;
+        }
+
+        .session-display:hover {
+            background: rgba(255, 255, 255, 0.3);
         }
 
         .chat-area {
@@ -55,14 +74,8 @@
         }
 
         @keyframes fadeIn {
-            from {
-                opacity: 0;
-                transform: translateY(10px);
-            }
-            to {
-                opacity: 1;
-                transform: translateY(0);
-            }
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
         }
 
         .message-label {
@@ -78,6 +91,7 @@
             border-radius: 12px;
             box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
             line-height: 1.5;
+            white-space: pre-wrap; /* Preserves newlines/formatting */
         }
 
         .user-message .message-content {
@@ -161,18 +175,15 @@
             border-radius: 8px;
             margin-bottom: 16px;
         }
-
-        .loading {
-            text-align: center;
-            color: #999;
-            font-style: italic;
-        }
     </style>
 </head>
 <body>
     <div class="container">
         <div class="header">
-            Streaming Chat Assistant
+            <div class="header-title">Streaming Chat Assistant</div>
+            <div class="session-display" id="sessionDisplay" title="Click to copy">
+                Session: Generating...
+            </div>
         </div>
         <div class="chat-area" id="chatArea"></div>
         <div class="input-area">
@@ -187,13 +198,38 @@
     </div>
 
     <script>
-        // Change this URL to match your backend
+        // --- CONFIGURATION ---
         const API_URL = 'http://localhost:8000/chat';
-        
+        // ---------------------
+
         const chatArea = document.getElementById('chatArea');
         const queryInput = document.getElementById('queryInput');
         const sendBtn = document.getElementById('sendBtn');
+        const sessionDisplay = document.getElementById('sessionDisplay');
+        
+        // 1. Generate Session ID immediately
+        const sessionId = generateSessionId();
+        
+        // 2. Display Session ID in the UI
+        sessionDisplay.textContent = `Session: ${sessionId}`;
+        
+        // Optional: Click to copy functionality
+        sessionDisplay.onclick = () => {
+            navigator.clipboard.writeText(sessionId);
+            const originalText = sessionDisplay.textContent;
+            sessionDisplay.textContent = "Copied!";
+            setTimeout(() => sessionDisplay.textContent = originalText, 1000);
+        };
+
         let isStreaming = false;
+
+        function generateSessionId() {
+            return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+                const r = Math.random() * 16 | 0;
+                const v = c == 'x' ? r : (r & 0x3 | 0x8);
+                return v.toString(16);
+            });
+        }
 
         function addMessage(content, isUser = false) {
             const messageDiv = document.createElement('div');
@@ -227,12 +263,14 @@
             const query = queryInput.value.trim();
             if (!query || isStreaming) return;
 
+            // Add user message to UI
             addMessage(query, true);
             queryInput.value = '';
             
             isStreaming = true;
             sendBtn.disabled = true;
 
+            // Prepare assistant message container
             const assistantContentDiv = addMessage('');
             const cursor = document.createElement('span');
             cursor.className = 'cursor';
@@ -244,7 +282,11 @@
                     headers: {
                         'Content-Type': 'application/json',
                     },
-                    body: JSON.stringify({ query: query })
+                    // 3. Send session_id in the body
+                    body: JSON.stringify({ 
+                        query: query,
+                        session_id: sessionId 
+                    })
                 });
 
                 if (!response.ok) {
@@ -261,38 +303,47 @@
 
                     buffer += decoder.decode(value, { stream: true });
                     const lines = buffer.split('\n');
-                    buffer = lines.pop();
+                    buffer = lines.pop(); // Keep incomplete line in buffer
 
                     for (const line of lines) {
                         if (line.trim()) {
                             try {
-                                // Handle both SSE format (data: {...}) and plain JSON
                                 let jsonStr = line;
                                 if (line.startsWith('data: ')) {
                                     jsonStr = line.substring(6);
                                 }
                                 
                                 const data = JSON.parse(jsonStr);
-                                if (data.type === 'token' && data.content) {
-                                    const textNode = document.createTextNode(data.content);
+                                
+                                // Handle different possible response keys
+                                let token = data.answer || data.content || data.token;
+                                
+                                if (token) {
+                                    const textNode = document.createTextNode(token);
                                     assistantContentDiv.insertBefore(textNode, cursor);
-                                    chatArea.scrollTop = chatArea.scrollHeight;
                                 } else if (data.error) {
                                     throw new Error(data.error);
                                 }
+                                
+                                chatArea.scrollTop = chatArea.scrollHeight;
+
                             } catch (e) {
-                                console.error('Error parsing JSON:', e, line);
+                                console.error('Error parsing chunk:', e, line);
                             }
                         }
                     }
                 }
-
+                
                 cursor.remove();
 
             } catch (error) {
                 console.error('Error:', error);
                 showError(error.message);
-                assistantContentDiv.parentElement.remove();
+                if (assistantContentDiv.innerText.trim() === '') {
+                    assistantContentDiv.parentElement.remove();
+                } else {
+                    cursor.remove();
+                }
             } finally {
                 isStreaming = false;
                 sendBtn.disabled = false;
@@ -300,6 +351,7 @@
             }
         }
 
+        // Focus input on load
         queryInput.focus();
     </script>
 </body>
