@@ -16,8 +16,8 @@ class RedisConnectionPool:
     def get_client(cls) -> redis.Redis:
         if cls._instance is None:
             cls._instance = redis.Redis(
-                host=os.getenv("REDIS_HOST", "localhost"),
-                port=int(os.getenv("REDIS_PORT", 6379)),
+                host=os.getenv("REDIS_HOST"),
+                port=int(os.getenv("REDIS_PORT")),
                 password=os.getenv("REDIS_PASSWORD"),
                 ssl=True,
                 decode_responses=True,
@@ -178,20 +178,20 @@ class RedisMessageManager:
 
             summary_prompt = f"""You are a summary assistant. Extract key information from user messages.
 
-PREVIOUS SUMMARY:
-{existing_summary}
+                    PREVIOUS SUMMARY:
+                    {existing_summary}
 
-USER MESSAGES (Last 5):
-{text_to_summarize}
+                    USER MESSAGES (Last 5):
+                    {text_to_summarize}
 
-TASK:
-Create a concise summary (2-3 sentences). Include:
-- User name (if provided)
-- Contact details (if provided)
-- What they're asking for
-- Any preferences mentioned
+                    TASK:
+                    Create a concise summary (2-3 sentences). Include:
+                    - User name (if provided)
+                    - Contact details (if provided)
+                    - What they're asking for
+                    - Any preferences mentioned
 
-Be factual and specific. Do not repeat information from previous summary unless updated."""
+                    Be factual and specific. Do not repeat information from previous summary unless updated."""
 
             # Call LLM - await for completion
             from client.config import llm
@@ -252,7 +252,7 @@ Be factual and specific. Do not repeat information from previous summary unless 
             last_summarized_index_str = self.redis.get(
                 self.last_summarized_index_key)
 
-            # ✅ Build context based on whether summary exists
+            #  Build context based on whether summary exists
             context_parts = []
 
             if summary and last_summarized_index_str:
@@ -261,7 +261,7 @@ Be factual and specific. Do not repeat information from previous summary unless 
 
                 last_summarized_index = int(last_summarized_index_str)
 
-                # ✅ Get ALL messages after the summarized point (not just user messages)
+                #  Get ALL messages after the summarized point (not just user messages)
                 recent_messages = all_messages[last_summarized_index + 1:]
 
                 if recent_messages:

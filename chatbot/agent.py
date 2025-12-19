@@ -81,12 +81,7 @@ async def process_query(query: str, prompt: str, session_id: str):
     """
     Process query with async streaming and Redis session storage.
 
-    ✅ Uses astream() for non-blocking streaming
-    ✅ Filters for AIMessage only
-    ✅ Extracts usage_metadata ONCE from final AIMessage
-    ✅ State automatically persisted by LangGraph
-    ✅ Token counts stored atomically in Redis
-    ✅ Summarization triggered ONCE every 5 messages
+    Uses astream() for non-blocking streaming ,Filters for AIMessage only, Extracts usage_metadata ONCE from final AIMessage, State automatically persisted by LangGraph, Token counts stored atomically in Redis, Summarization triggered ONCE every 5 messages
     """
     agent, message_manager = await get_agent(prompt, session_id)
 
