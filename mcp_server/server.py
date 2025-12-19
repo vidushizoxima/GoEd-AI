@@ -13,7 +13,8 @@ from fastmcp import FastMCP
 from client import embeddings, postgres
 
 # Configure logger
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logging.basicConfig(level=logging.INFO,
+                    format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
 load_dotenv()
@@ -51,7 +52,7 @@ async def get_token_from_azure():
         "scope": SCOPE,
         "grant_type": "client_credentials",
     }
-    
+
     async with httpx.AsyncClient() as client:
         response = await client.post(url, headers=headers, data=data)
         response.raise_for_status()
@@ -122,11 +123,11 @@ mcp = FastMCP("DB_MCP", lifespan=lifespan)
 
 @mcp.tool()
 async def get_knowledge_base(query: str, limit: int = 5) -> Dict[str, Any]:
-    """Retrieve relevant document chunks using vector similarity search."""
+    """Retrieve relevant document chunks using vector similarity search. Only provide answer for what user has asked."""
     if not query or not query.strip():
         return {"success": False, "error": "Query cannot be empty"}
-    
-    limit = max(1, min(limit, 5))   
+
+    limit = max(1, min(limit, 5))
 
     try:
         # 1. Embed Query
@@ -136,7 +137,7 @@ async def get_knowledge_base(query: str, limit: int = 5) -> Dict[str, Any]:
 
         # 2. Vector Search (Using connection pool)
         sql = """
-            SELECT 
+            SELECT
                 id, document_name, document_url, document_type, content,
                 chunk_index,
                 1 - (embedding <=> $1::vector)::float as similarity_score
@@ -173,6 +174,7 @@ async def get_knowledge_base(query: str, limit: int = 5) -> Dict[str, Any]:
         logger.error(f"✗ Error: {e}")
         return {"success": False, "error": str(e)}
 
+
 @mcp.tool()
 async def query_postgres(query: str) -> List[Dict[str, Any]] | str:
     """Executes a SQL query against the configured PostgreSQL database."""
@@ -184,6 +186,7 @@ async def query_postgres(query: str) -> List[Dict[str, Any]] | str:
     except Exception as e:
         logger.error(f"Database error: {e}")
         return f"Error executing query: {str(e)}"
+
 
 @mcp.prompt()
 async def get_prompt(prompt_id: str) -> str:
@@ -243,14 +246,14 @@ async def get_token_status() -> Dict[str, Any]:
     """Checks the status of the currently cached Azure AD token."""
     if not os.path.exists(TOKEN_FILE):
         return {"status": "no_token", "message": "No token file found."}
-    
+
     try:
         with open(TOKEN_FILE, "r") as f:
             data = json.load(f)
-        
+
         time_remaining = TOKEN_EXPIRY - (time.time() - data["time"])
         is_valid = time_remaining > 0
-        
+
         return {
             "status": "valid" if is_valid else "expired",
             "token_file": TOKEN_FILE,
@@ -264,13 +267,13 @@ async def get_token_status() -> Dict[str, Any]:
 
 @mcp.tool()
 async def check_lead(phone_number: str) -> Dict[str, Any]:
-    """Checks Dataverse Lead table for the given phone number."""
+    """Checks Dataverse Lead table for the given phone number. When user provides a phone number always call this tool to know whether that phone number exists in dataverse table or not."""
     logger.info(f"Checking lead for phone: {phone_number}")
 
     try:
         if not phone_number.isdigit() or len(phone_number) != 10:
             return {"status": "error", "message": "Invalid phone number. Must be 10 digits."}
-      
+
         url = (
             f"{BASE_URL}/zx_leads?"
             f"$filter=zx_mobilenumber eq '{phone_number}'"
@@ -309,7 +312,7 @@ async def check_lead(phone_number: str) -> Dict[str, Any]:
 
 @mcp.tool()
 async def send_email(to_email: str, subject: str, html_body: str) -> str:
-    """Sends a simple HTML email to a single recipient."""
+    """Sends a email when user provides email id to send brochure. Based on conversation this tool will be called."""
     logger.info(f"Sending email to: {to_email}")
 
     if not SMTP_USER or not SMTP_PASSWORD:
@@ -340,7 +343,7 @@ async def send_email(to_email: str, subject: str, html_body: str) -> str:
 
 @mcp.tool()
 async def create_lead(lead: Dict[str, Any]) -> Dict[str, Any]:
-    """Creates a lead in Dataverse."""
+    """Creates a lead in Dataverse. Once agent has collected relevant information from user, lead will be created with all the available data. Lead will only be created only if user is new to the system."""
     logger.info(f"Creating lead with data: {lead}")
 
     try:
@@ -353,12 +356,13 @@ async def create_lead(lead: Dict[str, Any]) -> Dict[str, Any]:
             "zx_lastname": lead.get("lastname"),
             "zx_emailid": lead.get("email"),
             "zx_city": lead.get("city"),
-            "zx_pincode": lead.get("pincode"),    
+            "zx_pincode": lead.get("pincode"),
             "zx_mobilenumber": phone
         }
 
-        if lead.get("dob"): payload["zx_dateofbirth"] = lead.get("dob")
-        
+        if lead.get("dob"):
+            payload["zx_dateofbirth"] = lead.get("dob")
+
         # Int fields
         for field in ["gender", "leadscore", "leadsource", "leadtype", "leadstate", "leadstatus", "highestqualification", "priority"]:
             if lead.get(field) is not None:
@@ -397,11 +401,11 @@ async def create_lead(lead: Dict[str, Any]) -> Dict[str, Any]:
 @mcp.tool()
 async def get_courses_with_branches(search_query: str = "") -> Dict[str, Any]:
     """Retrieves Courses and their associated Branches."""
-    COURSE_ENTITY_SET = "zx_courses"    
-    BRANCH_ENTITY_SET = "zx_branchs"       
-    COURSE_NAME_COL = "zx_coursename" 
+    COURSE_ENTITY_SET = "zx_courses"
+    BRANCH_ENTITY_SET = "zx_branchs"
+    COURSE_NAME_COL = "zx_coursename"
     BRANCH_NAME_COL = "zx_branchname"
-    BRANCH_TO_COURSE_FILTER_COL = "_zx_courseid_value" 
+    BRANCH_TO_COURSE_FILTER_COL = "_zx_courseid_value"
 
     try:
         access_token = await get_token()
@@ -410,7 +414,7 @@ async def get_courses_with_branches(search_query: str = "") -> Dict[str, Any]:
             "Accept": "application/json",
             "Prefer": "odata.include-annotations=\"*\""
         }
-        
+
         async with httpx.AsyncClient(timeout=60) as client:
             filter_query = f"?$filter=contains({COURSE_NAME_COL}, '{search_query}')" if search_query else ""
             course_url = f"{BASE_URL}/{COURSE_ENTITY_SET}{filter_query}"
@@ -419,7 +423,7 @@ async def get_courses_with_branches(search_query: str = "") -> Dict[str, Any]:
 
             course_res = await client.get(course_url, headers=headers)
             courses = course_res.json().get("value", [])
-            
+
             if not courses:
                 return {"status": "success", "data": []}
 
@@ -432,9 +436,11 @@ async def get_courses_with_branches(search_query: str = "") -> Dict[str, Any]:
                     f"&$select=zx_branchid,{BRANCH_NAME_COL}"
                 )
                 branch_res = await client.get(branch_url, headers=headers)
-                raw_branches = branch_res.json().get("value", []) if branch_res.status_code == 200 else []
-                branches_list = [{"branch_name": b.get(BRANCH_NAME_COL), "branch_id": b.get("zx_branchid")} for b in raw_branches]
-                
+                raw_branches = branch_res.json().get(
+                    "value", []) if branch_res.status_code == 200 else []
+                branches_list = [{"branch_name": b.get(BRANCH_NAME_COL), "branch_id": b.get(
+                    "zx_branchid")} for b in raw_branches]
+
                 final_results.append({
                     "course_name": course.get(COURSE_NAME_COL),
                     "course_id": course_id,
@@ -449,26 +455,34 @@ async def get_courses_with_branches(search_query: str = "") -> Dict[str, Any]:
 
 @mcp.tool()
 async def update_lead(lead_id: str, email: Optional[str] = None, phone: Optional[str] = None, city: Optional[str] = None, dob: Optional[str] = None, interested_course_id: Optional[str] = None, interested_branch_id: Optional[str] = None) -> Dict[str, Any]:
-    """Updates specific fields of an existing lead."""
+    """Updates specific fields of an existing lead. Whenever existing user comes, if any new information is provided then always update that particular lead with new information using this tool"""
     if not lead_id:
         return {"status": "error", "message": "lead_id is mandatory."}
 
     payload = {}
-    if email: payload["zx_emailid"] = email
-    if phone: 
-        if phone.isdigit() and len(phone) == 10: payload["zx_mobilenumber"] = phone
-        else: return {"status": "error", "message": "Phone must be 10 digits."}
-    if city: payload["zx_city"] = city
-    if dob: payload["zx_dateofbirth"] = dob
-    if interested_course_id: payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
-    if interested_branch_id: payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
+    if email:
+        payload["zx_emailid"] = email
+    if phone:
+        if phone.isdigit() and len(phone) == 10:
+            payload["zx_mobilenumber"] = phone
+        else:
+            return {"status": "error", "message": "Phone must be 10 digits."}
+    if city:
+        payload["zx_city"] = city
+    if dob:
+        payload["zx_dateofbirth"] = dob
+    if interested_course_id:
+        payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
+    if interested_branch_id:
+        payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
 
     if not payload:
         return {"status": "success", "message": "No fields to update."}
 
     try:
         access_token = await get_token()
-        headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json", "If-Match": "*"}
+        headers = {"Authorization": f"Bearer {access_token}",
+                   "Content-Type": "application/json", "If-Match": "*"}
         clean_id = lead_id.strip("()").strip()
         url = f"{BASE_URL}/zx_leads({clean_id})"
 
@@ -483,4 +497,4 @@ async def update_lead(lead_id: str, email: Optional[str] = None, phone: Optional
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http", port=8001, host="0.0.0.0", path="/education")
+    mcp.run(transport="streamable-http", port=8001,host="0.0.0.0", path="/education")
