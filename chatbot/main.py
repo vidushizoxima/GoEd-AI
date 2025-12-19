@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from agent import process_query
 from client.mcp_tools import mcpserver
-from client.memory_manager import RedisMessageManager
+from client.memory_manager import RedisMessageManager, RedisConnectionPool
 from state import AgentState
 
 
@@ -19,7 +19,7 @@ async def lifespan(app: FastAPI):
     """Manage app startup/shutdown."""
     yield
     # Close Redis connection on shutdown
-    RedisMessageManager.close_redis()
+    RedisConnectionPool.close()
 
 
 # ==================== APP SETUP ====================
@@ -67,14 +67,11 @@ async def get_prompt():
 async def chat(request: ChatRequest):
     """
     Stream agent response with Redis session storage.
-    
     ✓ Uses astream() for non-blocking streaming
-    ✓ stream_mode="messages" returns (token, metadata) tuples
-    ✓ Extracts usage_metadata ONCE from final AIMessage
+    ✓ Stores user and assistant messages with exact token counts
+    ✓ Triggers summary after every 5 USER messages (not assistant)
+    ✓ Summary includes last 5 user messages + previous context
     ✓ State automatically persisted by LangGraph
-    ✓ Analytics tracked in Redis with exact token counts
-    ✓ Summarization triggered ONCE every 5 messages (not after every response)
-    ✓ Background summarization handled by memory_manager (NO DUPLICATION)
     """
 
     if not request.query.strip():
@@ -94,27 +91,15 @@ async def chat(request: ChatRequest):
     async def event_generator() -> AsyncGenerator:
         """Generate streaming events from agent."""
         try:
-            full_response = ""
-
-            # ✓ Use astream for non-blocking streaming
             async for chunk in process_query(
                 request.query, 
                 prompt, 
                 request.session_id
             ):
-                if chunk.get("type") == "token":
-                    full_response += chunk.get("content", "")
-                
                 yield f"{json.dumps(chunk)}\n"
 
-            # ✓ NO BACKGROUND TASKS HERE
-            # Summarization is handled automatically by RedisMessageManager.add_message()
-            # - Triggered ONCE every 5 messages (not after every response)
-            # - Uses asyncio.create_task() for non-blocking background execution
-            # - NO DUPLICATION with memory_manager logic
-
         except Exception as e:
-            yield f"{json.dumps({'error': str(e)})}\n"
+            yield f"{json.dumps({'type': 'error', 'error': str(e)})}\n"
 
     return StreamingResponse(
         event_generator(),
@@ -137,7 +122,7 @@ async def health_check():
 
 @app.get("/session/{session_id}/transcript")
 async def get_transcript(session_id: str):
-    """Get complete conversation history with messages and summary."""
+    """Get complete conversation history with all messages and summary."""
     try:
         manager = RedisMessageManager(session_id)
         transcript = manager.get_full_transcript()
@@ -153,17 +138,31 @@ async def get_transcript(session_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.get("/session/{session_id}/analytics")
-async def get_session_analytics(session_id: str):
-    """Get comprehensive session analytics including tokens, messages, and tool usage."""
+@app.get("/session/{session_id}/transcript/formatted")
+async def get_transcript_formatted(session_id: str):
+    """Get formatted transcript for display (role | content | tokens)."""
     try:
         manager = RedisMessageManager(session_id)
-        analytics = manager.get_session_analytics()
+        formatted = manager.get_transcript_formatted()
+        return {
+            "session_id": session_id,
+            "formatted_transcript": formatted
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
-        if "error" in analytics:
-            raise HTTPException(status_code=500, detail=analytics["error"])
 
-        return analytics
+@app.get("/session/{session_id}/stats")
+async def get_session_stats(session_id: str):
+    """Get session statistics including message counts and token usage."""
+    try:
+        manager = RedisMessageManager(session_id)
+        stats = manager.get_session_stats()
+
+        if "error" in stats:
+            raise HTTPException(status_code=500, detail=stats["error"])
+
+        return stats
     except HTTPException:
         raise
     except Exception as e:

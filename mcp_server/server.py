@@ -267,7 +267,7 @@ async def get_token_status() -> Dict[str, Any]:
 
 @mcp.tool()
 async def check_lead(phone_number: str) -> Dict[str, Any]:
-    """Checks Dataverse Lead table for the given phone number. When user provides a phone number always call this tool to know whether that phone number exists in dataverse table or not."""
+    """Checks Dataverse Lead table for the given phone number. When user provides a phone number always call this tool to know whether that phone number exists in dataverse table or not. Immediatly after getting phone number call this tool."""
     logger.info(f"Checking lead for phone: {phone_number}")
 
     try:
@@ -497,4 +497,5 @@ async def update_lead(lead_id: str, email: Optional[str] = None, phone: Optional
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http", port=8001,host="0.0.0.0", path="/education")
+    mcp.run(transport="streamable-http", port=8001,
+            host="0.0.0.0", path="/education")
