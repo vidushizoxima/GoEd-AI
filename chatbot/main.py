@@ -5,11 +5,14 @@ import json
 from typing import AsyncGenerator
 from contextlib import asynccontextmanager
 from pydantic import BaseModel
+import logging
 
 from agent import process_query
-from client.mcp_tools import mcpserver
 from client.memory_manager import RedisMessageManager, RedisConnectionPool
-from state import AgentState
+
+# Setup logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 
 # ==================== LIFESPAN ====================
@@ -17,9 +20,18 @@ from state import AgentState
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage app startup/shutdown."""
+    logger.info("🚀 Starting FastAPI application...")
+    
+    # Optionally: Pre-warm agent singleton on startup
+    # from agent import get_or_create_agent
+    # await get_or_create_agent()
+    # logger.info("✅ Agent singleton pre-warmed")
+    
     yield
+    
     # Close Redis connection on shutdown
     RedisConnectionPool.close()
+    logger.info("🛑 Application shutdown complete")
 
 
 # ==================== APP SETUP ====================
@@ -34,8 +46,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-state = AgentState()
-
 
 # ==================== REQUEST MODELS ====================
 
@@ -45,33 +55,23 @@ class ChatRequest(BaseModel):
     session_id: str
 
 
-# ==================== HELPER FUNCTIONS ====================
-
-async def get_prompt():
-    """Fetch prompt from MCP if not cached."""
-    if state.prompt is None:
-        client = await mcpserver()
-        prompt_response = await client.get_prompt(
-            server_name="DB_MCP",
-            prompt_name="get_prompt",
-            arguments={"prompt_id": "Prompt-1"}
-        )
-        state.prompt = prompt_response[0].content
-    
-    return state.prompt
-
-
 # ==================== CORE ENDPOINTS ====================
 
 @app.post("/chat")
 async def chat(request: ChatRequest):
     """
     Stream agent response with Redis session storage.
-    ✓ Uses astream() for non-blocking streaming
-    ✓ Stores user and assistant messages with exact token counts
-    ✓ Triggers summary after every 5 USER messages (not assistant)
-    ✓ Summary includes last 5 user messages + previous context
-    ✓ State automatically persisted by LangGraph
+    
+    Improvements:
+    -------------
+    ✅ Agent created ONCE (singleton) - not per request
+    ✅ Context injected dynamically as system message
+    ✅ No need to fetch prompt per request (cached in agent)
+    ✅ Uses astream() for non-blocking streaming
+    ✅ Stores user and assistant messages with exact token counts
+    ✅ Triggers summary after every 5 USER messages
+    ✅ Summary includes last 5 user messages + previous context
+    ✅ State automatically persisted by Redis (no LangGraph checkpointer)
     """
 
     if not request.query.strip():
@@ -80,25 +80,20 @@ async def chat(request: ChatRequest):
     if not request.session_id:
         raise HTTPException(status_code=400, detail="session_id is required")
 
-    try:
-        prompt = await get_prompt()
-    except Exception as e:
-        raise HTTPException(
-            status_code=500, 
-            detail=f"Failed to fetch prompt: {str(e)}"
-        )
-
     async def event_generator() -> AsyncGenerator:
         """Generate streaming events from agent."""
         try:
-            async for chunk in process_query(
-                request.query, 
-                prompt, 
-                request.session_id
-            ):
+            # Process query with singleton agent + dynamic context
+            async for chunk in process_query(request.query, request.session_id):
                 yield f"{json.dumps(chunk)}\n"
 
         except Exception as e:
+            # Log error server-side
+            logger.error(
+                f"Streaming error for session {request.session_id}: {e}", 
+                exc_info=True
+            )
+            # Send error to client
             yield f"{json.dumps({'type': 'error', 'error': str(e)})}\n"
 
     return StreamingResponse(
@@ -126,6 +121,8 @@ async def get_transcript(session_id: str):
     try:
         manager = RedisMessageManager(session_id)
         transcript = manager.get_full_transcript()
+        
+
         summary = manager.redis.get(f"summary:{session_id}")
 
         return {
@@ -135,6 +132,7 @@ async def get_transcript(session_id: str):
             "summary": summary if summary else None
         }
     except Exception as e:
+        logger.error(f"Error fetching transcript for {session_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -149,12 +147,17 @@ async def get_transcript_formatted(session_id: str):
             "formatted_transcript": formatted
         }
     except Exception as e:
+        logger.error(f"Error fetching formatted transcript for {session_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/session/{session_id}/stats")
 async def get_session_stats(session_id: str):
-    """Get session statistics including message counts and token usage."""
+    """
+    Get session statistics including message counts and token usage.
+    
+    ✅ OPTIMIZED: Uses pipeline internally for faster Redis reads
+    """
     try:
         manager = RedisMessageManager(session_id)
         stats = manager.get_session_stats()
@@ -166,12 +169,17 @@ async def get_session_stats(session_id: str):
     except HTTPException:
         raise
     except Exception as e:
+        logger.error(f"Error fetching stats for {session_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.delete("/session/{session_id}")
 async def clear_session(session_id: str):
-    """Clear all session data."""
+    """
+    Clear all session data.
+    
+    ✅ OPTIMIZED: Uses pipeline for batch deletion
+    """
     try:
         manager = RedisMessageManager(session_id)
         manager.clear_session()
@@ -180,6 +188,7 @@ async def clear_session(session_id: str):
             "message": f"Session {session_id} cleared successfully"
         }
     except Exception as e:
+        logger.error(f"Error clearing session {session_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
