@@ -342,40 +342,89 @@ async def send_email(to_email: str, subject: str, html_body: str) -> str:
 
 
 @mcp.tool()
-async def create_lead(lead: Dict[str, Any]) -> Dict[str, Any]:
-    """Creates a lead in Dataverse. Once agent has collected relevant information from user, lead will be created with all the available data. Lead will only be created only if user is new to the system."""
-    logger.info(f"Creating lead with data: {lead}")
+async def create_lead(
+    phone: str,
+    firstname: Optional[str] = None,
+    lastname: Optional[str] = None,
+    email: Optional[str] = None,
+    city: Optional[str] = None,
+    pincode: Optional[str] = None,
+    dob: Optional[str] = None,
+    gender: Optional[int] = None,
+    leadsource: Optional[int] = None,
+    leadtype: Optional[int] = None,
+    leadstatus: Optional[int] = None,
+    priority: Optional[int] = None,
+    highestqualification: Optional[int] = None,
+    interested_course_id: Optional[str] = None,
+    interested_branch_id: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+   reates a lead in Dataverse. Once agent has collected relevant information from user, lead will be created with all the available data. Lead will only be created only if user is new to the system.Create lead with whatever information you have, phone number and name is mandatory.
 
-    try:
-        phone = lead.get("phone")
-        if not phone or not phone.isdigit() or len(phone) != 10:
-            return {"status": "error", "message": "Invalid or missing phone number"}
+    """
 
-        payload = {
-            "zx_firstname": lead.get("firstname"),
-            "zx_lastname": lead.get("lastname"),
-            "zx_emailid": lead.get("email"),
-            "zx_city": lead.get("city"),
-            "zx_pincode": lead.get("pincode"),
-            "zx_mobilenumber": phone
+    logger.info(f"Creating lead with phone: {phone}")
+
+    # -------------------------
+    # VALIDATION
+    # -------------------------
+    if not phone or not phone.isdigit() or len(phone) != 10:
+        return {
+            "status": "error",
+            "message": "Phone number is mandatory and must be exactly 10 digits."
         }
 
-        if lead.get("dob"):
-            payload["zx_dateofbirth"] = lead.get("dob")
+    # -------------------------
+    # BUILD PAYLOAD
+    # -------------------------
+    payload = {
+        "zx_mobilenumber": phone,
+        "zx_firstname": firstname,
+        "zx_lastname": lastname,
+        "zx_emailid": email,
+        "zx_city": city,
+        "zx_pincode": pincode
+    }
 
-        # Int fields
-        for field in ["gender", "leadscore", "leadsource", "leadtype", "leadstate", "leadstatus", "highestqualification", "priority"]:
-            if lead.get(field) is not None:
-                payload[f"zx_{field}"] = int(lead[field])
+    if dob:
+        payload["zx_dateofbirth"] = dob
 
-        # Lookups
-        if lead.get("interested_course"):
-            payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({lead['interested_course']})"
-        if lead.get("interested_branch"):
-            payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({lead['interested_branch']})"
+    if gender is not None:
+        payload["zx_gender"] = int(gender)
 
-        url = f"{BASE_URL}/zx_leads"
+    if leadsource is not None:
+        payload["zx_leadsource"] = int(leadsource)
+
+    if leadtype is not None:
+        payload["zx_leadtype"] = int(leadtype)
+
+    if leadstatus is not None:
+        payload["zx_leadstatus"] = int(leadstatus)
+
+    if priority is not None:
+        payload["zx_priority"] = int(priority)
+
+    if highestqualification is not None:
+        payload["zx_highestqualification"] = int(highestqualification)
+
+    if interested_course_id:
+        payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
+
+    if interested_branch_id:
+        payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
+
+    # Remove None values
+    payload = {k: v for k, v in payload.items() if v is not None}
+
+    logger.info(f"Dataverse payload: {payload}")
+
+    # -------------------------
+    # CALL DATAVERSE
+    # -------------------------
+    try:
         access_token = await get_token()
+
         headers = {
             "Authorization": f"Bearer {access_token}",
             "Content-Type": "application/json",
@@ -384,18 +433,36 @@ async def create_lead(lead: Dict[str, Any]) -> Dict[str, Any]:
             "OData-Version": "4.0"
         }
 
+        url = f"{BASE_URL}/zx_leads"
+
         async with httpx.AsyncClient(timeout=60) as client:
             response = await client.post(url, headers=headers, json=payload)
-            response.raise_for_status()
+
+            if response.status_code not in (201, 204):
+                logger.error(f"Dataverse error {response.status_code}: {response.text}")
+                return {
+                    "status": "error",
+                    "message": f"Dataverse error {response.status_code}",
+                    "details": response.text
+                }
 
         lead_id = response.headers.get("OData-EntityId")
         if lead_id:
             lead_id = lead_id.split("(")[-1].strip(")")
 
-        return {"status": "success", "message": "Lead created successfully", "lead_id": lead_id}
+        return {
+            "status": "success",
+            "message": "Lead created successfully",
+            "lead_id": lead_id,
+            "created_at": time.time()
+        }
 
     except Exception as e:
-        return {"status": "error", "message": str(e)}
+        logger.error(f"Create lead failed: {str(e)}")
+        return {
+            "status": "error",
+            "message": str(e)
+        }
 
 
 @mcp.tool()
