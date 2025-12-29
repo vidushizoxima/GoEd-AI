@@ -1,11 +1,12 @@
 import asyncio
 from langsmith import traceable
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, ToolMessage
 from client.config import llm
 from client.mcp_tools import mcpserver
+from state import AgentContext
 import os
-
 
 # ==================== AGENT SINGLETON ====================
 
@@ -14,17 +15,73 @@ _agent_lock = asyncio.Lock()
 _base_prompt = None
 
 
-async def get_or_create_agent():
+# ==================== MIDDLEWARE ====================
 
+class InjectRedisContext(AgentMiddleware):
+    """Inject Redis conversation context before model call"""
+    
+    def before_model(self, state: dict, runtime) -> dict | None:
+        session_id = runtime.context.get("session_id")
+        if not session_id:
+            return None
+        
+        from client.memory_manager import RedisMessageManager
+        manager = RedisMessageManager(session_id)
+        context = manager.get_context_for_chat()
+        
+        if context:
+            context_msg = {
+                "role": "system",
+                "content": f"""
+                ================================
+                CONVERSATION CONTEXT
+                ================================
+
+                {context}
+
+                ================================
+                INSTRUCTIONS
+                ================================
+
+                1. You have access to the conversation history above.
+                2. Use the Context Summary to understand what the user has already told you.
+                3. Use the Recent Conversation to see what we just discussed.
+                4. DO NOT ask for information already provided in the context.
+                5. DO NOT repeat previous questions - refer to answers already given.
+                6. CONTINUE the conversation naturally from where it left off.
+                7. If user mentioned their name, use it in responses.
+                8. If user mentioned preferences, remember them.
+
+                IMPORTANT: DO NOT say "May I know your name?" if they already provided it in the context above.
+                """
+            }
+            return {"messages": [context_msg] + state["messages"]}
+        
+        return None
+
+
+class HandleToolErrors(AgentMiddleware):
+    """Handle tool execution errors gracefully"""
+    
+    async def awrap_tool_call(self, request, handler):
+        try:
+            return await handler(request)
+        except Exception as e:
+            print(f"⚠️ Tool error in {request.tool_call.get('name', 'unknown')}: {e}")
+            return ToolMessage(
+                content=f"Tool execution failed: {str(e)}",
+                tool_call_id=request.tool_call.get("id")
+            )
+
+
+async def get_or_create_agent():
+    """Create agent singleton with middleware"""
     global _agent_instance, _base_prompt
 
-    # Fast path: Agent already exists, no locking needed
     if _agent_instance is not None:
         return _agent_instance
 
-    # Slow path: Need to create agent, acquire lock
     async with _agent_lock:
-        # Double-check: Another coroutine might have created it while we waited
         if _agent_instance is None:
             print("🔧 Creating agent singleton (first time only)...")
 
@@ -34,11 +91,7 @@ async def get_or_create_agent():
 
             # Select only approved tools
             selected_tool_names = [
-                "update_lead",
-                "check_lead",
-                "create_lead",
-                "send_email",
-                "get_knowledge_base"
+                "update_lead", "check_lead", "create_lead", "send_email", "get_knowledge_base"
             ]
             selected_tools = [
                 tool for tool in tools
@@ -53,48 +106,33 @@ async def get_or_create_agent():
             )
             _base_prompt = prompt_response[0].content
 
-            # Create agent ONCE with base prompt (no session context here)
             _agent_instance = create_agent(
                 model=llm,
                 tools=selected_tools,
-                system_prompt=_base_prompt
+                system_prompt=_base_prompt,
+                middleware=[
+                    InjectRedisContext(),
+                    HandleToolErrors()
+                ],
+                context_schema=AgentContext
             )
 
-            print("✅ Agent singleton created and cached")
+            print("✅ Agent singleton created with middleware")
 
     return _agent_instance
 
 
-# ==================== CONTEXT INJECTION ====================
+# ==================== QUERY PROCESSING ====================
 
 @traceable(
     run_type="chain",
     name="process_query",
-    project_name=os.getenv("LANGSMITH_PROJECT", "default")
+    project_name=os.getenv("LANGSMITH_PROJECT")
 )
 async def process_query(query: str, session_id: str):
-    """
-    Process query with async streaming and dynamic context injection.
-
-    Key Changes:
-    -----------
-    1. Agent created ONCE (singleton) - not per request
-    2. Context injected DYNAMICALLY as system message
-    3. Redis context fetched on-demand per request
-    4. Base prompt stays constant, context varies
-
-    Flow:
-    -----
-    1. Get singleton agent (already initialized)
-    2. Get Redis message manager for this session
-    3. Store user message in Redis
-    4. Fetch current context from Redis
-    5. Inject context as transient system message
-    6. Stream agent response
-    7. Store assistant response with exact tokens
-    """
-
-    # Get singleton agent (fast - already created)
+    """Process query with middleware-based context injection"""
+    
+    # Get singleton agent
     agent = await get_or_create_agent()
 
     # Get Redis manager for this session
@@ -109,53 +147,12 @@ async def process_query(query: str, session_id: str):
         output_tokens=0
     )
 
-    # Fetch context from Redis (summary + recent messages)
-    context = message_manager.get_context_for_chat()
-
-    # Build messages array with dynamic context injection
-    messages = []
-
-    if context:
-        # Inject context as a system message (transient - not stored in Redis)
-        # This is MORE EFFICIENT than recreating agent with context in prompt
-        messages.append({
-            "role": "system",
-            "content": f"""
-            ================================
-            CONVERSATION CONTEXT
-            ================================
-
-            {context}
-
-            ================================
-            INSTRUCTIONS
-            ================================
-
-            1. You have access to the conversation history above.
-            2. Use the Context Summary to understand what the user has already told you.
-            3. Use the Recent Conversation to see what we just discussed.
-            4. DO NOT ask for information already provided in the context.
-            5. DO NOT repeat previous questions - refer to answers already given.
-            6. CONTINUE the conversation naturally from where it left off.
-            7. If user mentioned their name, use it in responses.
-            8. If user mentioned preferences, remember them.
-
-            IMPORTANT: DO NOT say "May I know your name?" if they already provided it in the context above.
-            """
-        })
-
-    # Add current user query
-    messages.append({"role": "user", "content": query})
-
-    # Stream response
     full_response = ""
     usage_metadata = None
-    config = {"configurable": {"thread_id": session_id}}
 
-    # Use astream for non-blocking streaming
     async for token, metadata in agent.astream(
-        {"messages": messages},  # ← Dynamic messages with injected context
-        config=config,
+        {"messages": [{"role": "user", "content": query}]},
+        context={"session_id": session_id},  # Passed to middleware
         stream_mode="messages"
     ):
         # Only accumulate content from AIMessage
@@ -166,7 +163,7 @@ async def process_query(query: str, session_id: str):
                     yield {
                         "type": "token",
                         "content": token.content,
-                        "node": metadata.get('langgraph_node', 'model')
+                        "node": metadata.get('langgraph_node', 'model') if metadata else 'model'
                     }
 
             # Capture usage stats from AIMessage ONLY
@@ -174,7 +171,7 @@ async def process_query(query: str, session_id: str):
                 usage_metadata = token.usage_metadata
 
         elif isinstance(token, ToolMessage):
-            # Optional: Emit tool calls for visibility
+            # Emit tool results for visibility
             tool_content = token.content
             if isinstance(tool_content, list):
                 tool_content = " ".join([str(item) for item in tool_content])
@@ -183,14 +180,12 @@ async def process_query(query: str, session_id: str):
                 "type": "tool_result",
                 "tool_name": token.name or "unknown",
                 "content": str(tool_content),
-                "node": metadata.get('langgraph_node', 'tools')
+                "node": metadata.get('langgraph_node', 'tools') if metadata else 'tools'
             }
 
     # Save assistant response with exact token counts
-    input_tokens = usage_metadata.get(
-        "input_tokens", 0) if usage_metadata else 0
-    output_tokens = usage_metadata.get(
-        "output_tokens", 0) if usage_metadata else 0
+    input_tokens = usage_metadata.get("input_tokens", 0) if usage_metadata else 0
+    output_tokens = usage_metadata.get("output_tokens", 0) if usage_metadata else 0
 
     await message_manager.add_message(
         "assistant",

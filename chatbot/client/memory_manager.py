@@ -7,7 +7,6 @@ import asyncio
 
 # ==================== REDIS CONNECTION ====================
 
-
 class RedisConnectionPool:
     """Singleton Redis connection pool."""
     _instance: Optional[redis.Redis] = None
@@ -73,23 +72,6 @@ class RedisMessageManager:
         """
         Add message with exact token counts.
         Trigger rolling summary every 5 USER messages.
-        
-        OPTIMIZED: Get user_count from pipeline results instead of separate Redis call.
-        
-        Why this matters:
-        ----------------
-        OLD WAY (2 Redis calls):
-        1. pipeline.execute()                    # Store message
-        2. user_count = redis.get(user_count_key)  # Fetch count (separate call!)
-        
-        NEW WAY (1 Redis call):
-        1. results = pipeline.execute()          # Store message + get count
-        2. user_count = results[index]           # Extract from pipeline results
-        
-        Benefits:
-        - Reduces Redis round trips from 2 to 1
-        - Lower latency (~50% faster for high-traffic scenarios)
-        - Less network overhead
         """
         # If previous summary is still processing, wait for it
         if role.lower() == 'user':
@@ -106,7 +88,7 @@ class RedisMessageManager:
             }
         }
 
-        # ✅ OPTIMIZED PIPELINE: All operations in one batch
+        # OPTIMIZED PIPELINE: All operations in one batch
         pipe = self.redis.pipeline()
         
         # 1. Store message
@@ -125,16 +107,9 @@ class RedisMessageManager:
         # Execute all operations at once
         results = pipe.execute()
         
-        # ✅ OPTIMIZATION: Extract user_count from pipeline results
-        # No need for separate redis.get() call!
+        # OPTIMIZATION: Extract user_count from pipeline results
+        # No need for separate redis.get() call
         if role.lower() == 'user':
-            # Pipeline results order:
-            # [0] rpush result (list length)
-            # [1] expire result (1 if set)
-            # [2] incr result (total message count)
-            # [3] expire result (1 if set)
-            # [4] incr result (USER message count) ← THIS ONE
-            # [5] expire result (1 if set)
             user_count = results[4]  # Get user count from pipeline
             
             # Trigger summary if needed
@@ -175,12 +150,10 @@ class RedisMessageManager:
         """
         try:
             # Mark summary as in progress
-            self.redis.setex(self.summary_in_progress_key,
-                             self.summary_timeout, "1")
+            self.redis.setex(self.summary_in_progress_key,self.summary_timeout, "1")
 
             # Fetch all messages
-            all_messages_json = self.redis.lrange(
-                self.messages_list_key, 0, -1)
+            all_messages_json = self.redis.lrange(self.messages_list_key, 0, -1)
 
             if not all_messages_json:
                 return
@@ -197,8 +170,7 @@ class RedisMessageManager:
             # Get last 5 user messages
             last_5_user_messages = user_messages[-5:]
 
-            existing_summary = self.redis.get(
-                self.summary_key) or "No previous context."
+            existing_summary = self.redis.get(self.summary_key) or "No previous context."
 
             # Format ONLY user messages for summarization
             text_to_summarize = "\n".join([
@@ -207,20 +179,20 @@ class RedisMessageManager:
 
             summary_prompt = f"""You are a summary assistant. Extract key information from user messages.
 
-PREVIOUS SUMMARY:
-{existing_summary}
+            PREVIOUS SUMMARY:
+            {existing_summary}
 
-USER MESSAGES (Last 5):
-{text_to_summarize}
+            USER MESSAGES (Last 5):
+            {text_to_summarize}
 
-TASK:
-Create a concise summary (2-3 sentences). Include:
-- User name (if provided)
-- Contact details (if provided)
-- What they're asking for
-- Any preferences mentioned
+            TASK:
+            Create a concise summary (2-3 sentences). Include:
+            - User name (if provided)
+            - Contact details (if provided)
+            - What they're asking for
+            - Any preferences mentioned
 
-Be factual and specific. Do not repeat information from previous summary unless updated."""
+            Be factual and specific. Do not repeat information from previous summary unless updated."""
 
             # Call LLM - await for completion
             from client.config import llm
@@ -229,7 +201,7 @@ Be factual and specific. Do not repeat information from previous summary unless 
             response = await llm.ainvoke([HumanMessage(content=summary_prompt)])
             new_summary = response.content
 
-            # ✅ OPTIMIZED: Use pipeline for multiple writes
+            # OPTIMIZED: Use pipeline for multiple writes
             pipe = self.redis.pipeline()
             
             # Save new summary
@@ -360,10 +332,10 @@ Be factual and specific. Do not repeat information from previous summary unless 
         """
         Get session statistics including message counts and token usage.
         
-        ✅ OPTIMIZED: Use pipeline to fetch multiple keys at once
+        OPTIMIZED: Use pipeline to fetch multiple keys at once
         """
         try:
-            # ✅ OPTIMIZATION: Fetch multiple keys in one pipeline
+            # OPTIMIZATION: Fetch multiple keys in one pipeline
             pipe = self.redis.pipeline()
             pipe.lrange(self.messages_list_key, 0, -1)  # All messages
             pipe.get(self.user_message_count_key)        # User count
@@ -409,9 +381,9 @@ Be factual and specific. Do not repeat information from previous summary unless 
         """
         Delete all session data from Redis.
         
-        ✅ OPTIMIZED: Use pipeline for batch deletion
+        OPTIMIZED: Use pipeline for batch deletion
         """
-        # ✅ OPTIMIZATION: Delete multiple keys in one pipeline
+        # OPTIMIZATION: Delete multiple keys in one pipeline
         pipe = self.redis.pipeline()
         pipe.delete(
             self.messages_list_key,

@@ -62,16 +62,16 @@ async def chat(request: ChatRequest):
     """
     Stream agent response with Redis session storage.
     
-    Improvements:
+    Key Points:
     -------------
-    ✅ Agent created ONCE (singleton) - not per request
-    ✅ Context injected dynamically as system message
-    ✅ No need to fetch prompt per request (cached in agent)
-    ✅ Uses astream() for non-blocking streaming
-    ✅ Stores user and assistant messages with exact token counts
-    ✅ Triggers summary after every 5 USER messages
-    ✅ Summary includes last 5 user messages + previous context
-    ✅ State automatically persisted by Redis (no LangGraph checkpointer)
+     Agent created ONCE (singleton) - not per request
+     Context injected dynamically as system message
+     No need to fetch prompt per request (cached in agent)
+     Uses astream() for non-blocking streaming
+     Stores user and assistant messages with exact token counts
+     Triggers summary after every 5 USER messages
+     Summary includes last 5 user messages + previous context
+     State automatically persisted by Redis
     """
 
     if not request.query.strip():
@@ -156,7 +156,7 @@ async def get_session_stats(session_id: str):
     """
     Get session statistics including message counts and token usage.
     
-    ✅ OPTIMIZED: Uses pipeline internally for faster Redis reads
+    OPTIMIZED: Uses pipeline internally for faster Redis reads
     """
     try:
         manager = RedisMessageManager(session_id)
@@ -178,7 +178,7 @@ async def clear_session(session_id: str):
     """
     Clear all session data.
     
-    ✅ OPTIMIZED: Uses pipeline for batch deletion
+    OPTIMIZED: Uses pipeline for batch deletion
     """
     try:
         manager = RedisMessageManager(session_id)
