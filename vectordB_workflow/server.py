@@ -449,7 +449,7 @@ async def insert_document(request: InsertDocumentRequest):
         text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
-            add_start_index=True,  # ✅ Preserves chunk position metadata
+            add_start_index=True,  # Preserves chunk position metadata
         )
         chunks = text_splitter.split_text(text_content)
 
@@ -473,26 +473,27 @@ async def insert_document(request: InsertDocumentRequest):
             document_url=getattr(request, "document_url", None),
         )
 
-        # 5. DATABASE INSERT - Modern approach with metadata
+        # 5. DATABASE INSERT
         insert_data = []
         for doc, embedding in zip(documents, embeddings_list):
             chunk_id = uuid.uuid4()
-            embedding_str = "[" + ",".join(map(str, embedding)) + "]"
-
+            # Convert embedding list to PostgreSQL array string format
+            embedding_str = str(embedding)
+            
             insert_data.append(
                 (
                     chunk_id,
-                    doc.metadata.get("source"), # Will be None if document_name was None
+                    doc.metadata.get("source"),
                     getattr(request, "document_url", None),
                     embedding_str,
                     doc.page_content,
                     str(job_id),
                     doc_type,
-                    int(doc.metadata.get("chunk_id", 0)),  # chunk index
+                    int(doc.metadata.get("chunk_id", 0)),
                 )
             )
 
-        # Bulk insert with proper typing
+        # Bulk insert with proper vector casting
         await db_pool.executemany(
             """
             INSERT INTO education_vector_documents 
