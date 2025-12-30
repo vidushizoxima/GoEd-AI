@@ -1,6 +1,6 @@
 fastapi
 uvicorn[standard]
-python-multipart
+#python-multipart
 pydantic
 python-dotenv
 asyncpg
@@ -12,5 +12,5 @@ unstructured[pdf]
 docx2txt
 pypdf
 python-magic-bin
-requests
+#requests
 python-pptx
