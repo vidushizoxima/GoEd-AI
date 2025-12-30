@@ -1,7 +1,3 @@
-"""
-Shared Redis and PostgreSQL clients for standalone worker deployment.
-These are copies of the clients from chatbot/client/ to enable independent deployment.
-"""
 import os
 import asyncio
 from typing import Optional
@@ -68,8 +64,8 @@ class PostgresClient:
                     port=int(os.getenv("POSTGRES_PORT")),
                     database=os.getenv("POSTGRES_DATABASE"),
                     min_size=1,
-                    max_size=3,
-                    command_timeout=60,
+                    max_size=10,
+                    command_timeout=180,
                     server_settings={
                         "application_name": "ArchiveWorker",
                         "tcp_keepalives_idle": "60",
