@@ -1,9 +1,12 @@
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Optional
 import redis
 import asyncio
+
+# Indian Standard Time (IST) - UTC+5:30
+IST = timezone(timedelta(hours=5, minutes=30))
 
 # ==================== REDIS CONNECTION ====================
 
@@ -56,6 +59,8 @@ class RedisMessageManager:
         self.last_summarized_index_key = f"last_summarized_index:{session_id}"
         self.message_count_key = f"count:{session_id}"
         self.summary_in_progress_key = f"summary_in_progress:{session_id}"
+        self.last_activity_key = f"last_activity:{session_id}"
+        self.created_at_key = f"created_at:{session_id}"
 
         # Settings
         self.summary_batch_size = 5  # Summarize every 5 USER messages
@@ -78,7 +83,7 @@ class RedisMessageManager:
             await self._wait_for_summary_if_needed()
 
         message = {
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": datetime.now(IST).isoformat(),
             "role": role,
             "content": str(content),
             "tokens": {
@@ -89,6 +94,7 @@ class RedisMessageManager:
         }
 
         # OPTIMIZED PIPELINE: All operations in one batch
+        current_time = datetime.now(IST).isoformat()
         pipe = self.redis.pipeline()
         
         # 1. Store message
@@ -103,6 +109,12 @@ class RedisMessageManager:
         if role.lower() == 'user':
             pipe.incr(self.user_message_count_key)
             pipe.expire(self.user_message_count_key, self.ttl)
+        
+        # 4. Update last_activity (for all messages - user or assistant)
+        pipe.setex(self.last_activity_key, self.ttl, current_time)
+        
+        # 5. Set created_at if this is the first message (only set if doesn't exist)
+        pipe.set(self.created_at_key, current_time, ex=self.ttl, nx=True)
         
         # Execute all operations at once
         results = pipe.execute()
