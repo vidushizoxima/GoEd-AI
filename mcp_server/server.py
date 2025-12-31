@@ -10,7 +10,7 @@ import httpx
 from dotenv import load_dotenv
 from fastmcp import FastMCP
 
-from client import embeddings, postgres
+from client import embeddings, postgres, redis_client
 
 # Configure logger
 logging.basicConfig(level=logging.INFO,
@@ -109,8 +109,9 @@ async def get_token():
 async def lifespan(server: FastMCP):
     yield
     # Shutdown logic
-    logger.info("Shutting down... closing DB connections.")
+    logger.info("Shutting down... closing connections.")
     await postgres.close()
+    redis_client.close()
 
 
 # Initialize FastMCP
@@ -560,6 +561,73 @@ async def update_lead(lead_id: str, email: Optional[str] = None, phone: Optional
             else:
                 return {"status": "error", "message": f"HTTP {response.status_code}: {response.text}"}
     except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+
+@mcp.tool()
+async def clear_redis(clear_all: bool, session_id: str = None) -> Dict[str, Any]:
+    """
+    Clear Redis cache data.
+    
+    Args:
+        clear_all: If True, clears the entire Redis database. If False, clears only the specified session(s).
+        session_id: Required when clear_all is False - the session ID(s) to clear. Can be comma-separated for multiple sessions.
+    
+    Returns:
+        Status of the clear operation
+    """
+    logger.info(f"Redis clear requested: clear_all={clear_all}, session_id={session_id}")
+    
+    try:
+        if clear_all:
+            redis_client.client.flushdb()
+            logger.info("✓ Redis: All data cleared")
+            return {"status": "success", "message": "All Redis data cleared successfully"}
+        
+        else:
+            if not session_id:
+                return {
+                    "status": "error",
+                    "message": "session_id is required when clear_all is False"
+                }
+            
+            # Split comma-separated session IDs and strip whitespace
+            session_ids = [sid.strip() for sid in session_id.split(",") if sid.strip()]
+            
+            total_deleted = 0
+            cleared_sessions = []
+            
+            for sid in session_ids:
+                # Define all possible session-related key patterns
+                session_keys = [
+                    f"messages:list:{sid}",
+                    f"summary:{sid}",
+                    f"user_count:{sid}",
+                    f"last_summarized_index:{sid}",
+                    f"count:{sid}",
+                    f"summary_in_progress:{sid}",
+                    f"last_activity:{sid}",
+                    f"created_at:{sid}"
+                ]
+                
+                # Delete all session keys
+                deleted_count = 0
+                for key in session_keys:
+                    deleted_count += redis_client.client.delete(key)
+                
+                total_deleted += deleted_count
+                cleared_sessions.append(sid)
+                logger.info(f"✓ Redis: Session {sid} cleared ({deleted_count} keys deleted)")
+            
+            return {
+                "status": "success",
+                "message": f"{len(cleared_sessions)} session(s) cleared successfully",
+                "sessions_cleared": cleared_sessions,
+                "keys_deleted": total_deleted
+            }
+    
+    except Exception as e:
+        logger.error(f"✗ Redis clear error: {e}")
         return {"status": "error", "message": str(e)}
 
 

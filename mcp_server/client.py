@@ -90,6 +90,40 @@ class PostgresClient:
             self._pool = None
             logger.info("✓ PostgreSQL pool closed")
 
+# ============================================================
+# REDIS CLIENT (Singleton Pattern)
+# ============================================================
+class RedisClient:
+    """Redis client for cache operations with singleton pattern."""
+    
+    def __init__(self):
+        self._client = None
+    
+    @property
+    def client(self):
+        """Lazy load Redis client on first access."""
+        if self._client is None:
+            import redis
+            self._client = redis.Redis(
+                host=os.getenv("REDIS_HOST"),
+                port=int(os.getenv("REDIS_PORT")),
+                password=os.getenv("REDIS_PASSWORD"),
+                ssl=True,
+                decode_responses=True,
+                socket_timeout=5
+            )
+            logger.info("✓ Redis client initialized")
+        return self._client
+    
+    def close(self):
+        """Close Redis connection."""
+        if self._client:
+            self._client.close()
+            self._client = None
+            logger.info("✓ Redis connection closed")
+
+
 # Global instances
 embeddings = EmbeddingsClient()
 postgres = PostgresClient()
+redis_client = RedisClient()
