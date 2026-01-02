@@ -110,7 +110,8 @@ class RedisClient:
                 password=os.getenv("REDIS_PASSWORD"),
                 ssl=True,
                 decode_responses=True,
-                socket_timeout=5
+                socket_timeout=5,
+                health_check_interval=30
             )
             logger.info("✓ Redis client initialized")
         return self._client
