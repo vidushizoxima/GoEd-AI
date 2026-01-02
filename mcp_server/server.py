@@ -267,18 +267,32 @@ async def get_token_status() -> Dict[str, Any]:
 
 
 @mcp.tool()
-async def check_lead(phone_number: str) -> Dict[str, Any]:
-    """Checks Dataverse Lead table for the given phone number. When user provides a phone number always call this tool to know whether that phone number exists in dataverse table or not. Immediatly after getting phone number call this tool."""
-    logger.info(f"Checking lead for phone: {phone_number}")
+async def check_lead(
+    phone_number: Optional[str] = None, 
+    email_id: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Checks Dataverse Lead table for the given phone number or email ID. 
+    Call this tool whenever a user provides a phone number, an email, or both.
+    """
+    logger.info(f"Checking lead for phone: {phone_number}, email: {email_id}")
 
     try:
-        if not phone_number.isdigit() or len(phone_number) != 10:
-            return {"status": "error", "message": "Invalid phone number. Must be 10 digits."}
+        # Build the OData Filter dynamically based on what is provided
+        filters = []
+        if phone_number:
+            filters.append(f"zx_mobilenumber eq '{phone_number}'")
+        
+        if email_id:
+            filters.append(f"zx_emailid eq '{email_id}'")
+
+        # Join filters with 'or' logic
+        filter_query = " or ".join(filters)
 
         url = (
             f"{BASE_URL}/zx_leads?"
-            f"$filter=zx_mobilenumber eq '{phone_number}'"
-            f"&$select=zx_emailid,zx_leadid"
+            f"$filter={filter_query}"
+            f"&$select=zx_emailid,zx_leadid,zx_mobilenumber"
         )
 
         access_token = await get_token()
@@ -295,13 +309,14 @@ async def check_lead(phone_number: str) -> Dict[str, Any]:
         leads = data.get("value", [])
 
         if not leads:
-            return {"status": "not_found", "message": "No lead found with this phone number"}
+            return {"status": "not_found", "message": "No lead found"}
 
         lead = leads[0]
         result = {
             "status": "success",
             "lead_id": lead.get("zx_leadid"),
             "email": lead.get("zx_emailid"),
+            "phone": lead.get("zx_mobilenumber"),
         }
         logger.info(f"Lead found: {result}")
         return result
