@@ -62,11 +62,20 @@ class RedisMessageManager:
         self.summary_in_progress_key = f"summary_in_progress:{session_id}"
         self.last_activity_key = f"last_activity:{session_id}"
         self.created_at_key = f"created_at:{session_id}"
+        self.lead_id_key = f"lead_id:{session_id}"
 
         # Settings
         self.summary_batch_size = 5  # Summarize every 5 USER messages
         self.ttl = 86400 * 7  # 7 days
         self.summary_timeout = 30  # Max 30 seconds to wait for summary
+
+    def set_lead_id(self, lead_id: str):
+        """Store lead_id in Redis for this session."""
+        self.redis.setex(self.lead_id_key, self.ttl, lead_id)
+
+    def get_lead_id(self) -> Optional[str]:
+        """Retrieve lead_id for this session."""
+        return self.redis.get(self.lead_id_key)
 
     async def add_message(
         self,

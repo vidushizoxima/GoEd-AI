@@ -2,8 +2,11 @@ import os
 import asyncio
 from typing import Optional
 from contextlib import asynccontextmanager
+import time
+import json
 import redis
 import asyncpg
+import httpx
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -103,8 +106,59 @@ class PostgresClient:
         if cls._instance is None:
             cls._instance = cls()
         return cls._instance
+    
+# ==================== DATAVERSE CLIENT ====================
+class DataverseClient:
+    """Handles OData connections to Dataverse."""
+    _instance: Optional['DataverseClient'] = None
+
+    def __init__(self):
+        self.base_url = os.getenv("DATAVERSE_BASE_URL")
+        self.tenant_id = os.getenv("AZURE_TENANT_ID")
+        self.client_id = os.getenv("AZURE_CLIENT_ID")
+        self.client_secret = os.getenv("AZURE_CLIENT_SECRET")
+        self.scope = os.getenv("AZURE_SCOPE")
+
+    @classmethod
+    def get_client(cls) -> 'DataverseClient':
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance
+
+    async def get_token(self) -> str:
+        # Simplification: Fetching fresh token for the worker cycle
+        url = f"https://login.microsoftonline.com/{self.tenant_id}/oauth2/v2.0/token"
+        data = {
+            "client_id": self.client_id,
+            "client_secret": self.client_secret,
+            "scope": self.scope,
+            "grant_type": "client_credentials",
+        }
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(url, data=data)
+            resp.raise_for_status()
+            return resp.json()["access_token"]
+
+    async def post_to_engagement_history(self, payload: dict):
+        """Hardcoded to target the Engagement History table."""
+        token = await self.get_token()
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "OData-MaxVersion": "4.0",
+            "OData-Version": "4.0"
+        }
+        async with httpx.AsyncClient(timeout=60) as client:
+            # THE TABLE NAME IS DEFINED HERE:
+            url = f"{self.base_url}/zx_engagementhistories" 
+            
+            # Send the request
+            response = await client.post(url, headers=headers, json=payload)
+            return response  
 
 
 # Global instances
 postgres = PostgresClient.get_client()
+dataverse = DataverseClient.get_client()
 

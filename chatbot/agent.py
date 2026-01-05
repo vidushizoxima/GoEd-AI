@@ -1,4 +1,6 @@
 import asyncio
+import json
+import os
 from langsmith import traceable
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
@@ -6,7 +8,6 @@ from langchain_core.messages import AIMessage, ToolMessage
 from client.config import llm
 from client.mcp_tools import mcpserver
 from state import AgentContext
-import os
 
 # ==================== AGENT SINGLETON ====================
 
@@ -130,7 +131,7 @@ async def get_or_create_agent():
     project_name=os.getenv("LANGSMITH_PROJECT")
 )
 async def process_query(query: str, session_id: str):
-    """Process query with middleware-based context injection"""
+    """Process query with middleware-based context injection and lead tracking"""
     
     # Get singleton agent
     agent = await get_or_create_agent()
@@ -171,7 +172,49 @@ async def process_query(query: str, session_id: str):
                 usage_metadata = token.usage_metadata
 
         elif isinstance(token, ToolMessage):
-            # Emit tool results for visibility
+            if token.name in ["check_lead", "create_lead"]:
+                try:
+                    # 1. DEBUG: See exactly what the raw content is
+                    print(f"DEBUG: Raw tool content type: {type(token.content)}")
+                    print(f"DEBUG: Raw tool content value: {token.content}")
+
+                    data = token.content
+                    
+                    # 2. Handle if it's a JSON string
+                    if isinstance(data, str):
+                        try:
+                            data = json.loads(data)
+                        except json.JSONDecodeError:
+                            pass # Keep as string if not JSON
+
+                    # 3. Handle if it's a list (Standard MCP format)
+                    # MCP results often come as: [TextContent(type='text', text='{"status": "success", ...}')]
+                    if isinstance(data, list) and len(data) > 0:
+                        item = data[0]
+                        # Check if it has a 'text' attribute (Pydantic model) or 'text' key (dict)
+                        if hasattr(item, 'text'):
+                            data = json.loads(item.text)
+                        elif isinstance(item, dict) and 'text' in item:
+                            data = json.loads(item['text'])
+                        else:
+                            data = item
+
+                    # 4. Check for success and capture variable
+                    if isinstance(data, dict) and data.get("status") == "success":
+                        l_id = data.get("lead_id")
+                        if l_id:
+                            # Save lead_id to Redis
+                            message_manager.set_lead_id(l_id)
+                            print(f"📊 [LEAD TRACKING] Successfully captured Lead ID: {l_id}")
+                        else:
+                            print("⚠️ [LEAD TRACKING] Success returned but lead_id missing in data")
+                    else:
+                        print(f"ℹ️ [LEAD TRACKING] No lead linked. Tool returned: {data}")
+
+                except Exception as e:
+                    print(f"⚠️ [LEAD TRACKING] Critical error parsing output: {e}")
+
+            # Emit tool results for UI visibility (unchanged)
             tool_content = token.content
             if isinstance(tool_content, list):
                 tool_content = " ".join([str(item) for item in tool_content])
@@ -182,7 +225,6 @@ async def process_query(query: str, session_id: str):
                 "content": str(tool_content),
                 "node": metadata.get('langgraph_node', 'tools') if metadata else 'tools'
             }
-
     # Save assistant response with exact token counts
     input_tokens = usage_metadata.get("input_tokens", 0) if usage_metadata else 0
     output_tokens = usage_metadata.get("output_tokens", 0) if usage_metadata else 0

@@ -6,7 +6,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional
 from dotenv import load_dotenv
-from connection import RedisConnectionPool, postgres
+# Added dataverse to imports
+from connection import RedisConnectionPool, postgres, dataverse
 
 # ==================== CONFIG ====================
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -46,10 +47,16 @@ def parse_dt(value: Optional[str]) -> Optional[datetime]:
 # ==================== WORKER ====================
 class ArchiveWorker:
     KEYS = {
-        "messages": "messages:list:{}", "summary": "summary:{}", "count": "count:{}",
-        "user_count": "user_count:{}", "last_activity": "last_activity:{}",
-        "created_at": "created_at:{}", "last_summarized_index": "last_summarized_index:{}",
-        "archived": "archived:{}", "lock": "archive_lock:{}"
+        "messages": "messages:list:{}", 
+        "summary": "summary:{}", 
+        "count": "count:{}",
+        "user_count": "user_count:{}", 
+        "last_activity": "last_activity:{}",
+        "created_at": "created_at:{}", 
+        "last_summarized_index": "last_summarized_index:{}",
+        "archived": "archived:{}", 
+        "lock": "archive_lock:{}",
+        "lead_id": "lead_id:{}"  # NEW KEY ADDED
     }
 
     def __init__(self):
@@ -108,49 +115,76 @@ class ArchiveWorker:
         pipe.get(self.key("user_count", sid))
         pipe.get(self.key("last_activity", sid))
         pipe.get(self.key("created_at", sid))
-        messages_raw, summary, user_count, last_act, created = pipe.execute()
+        pipe.get(self.key("lead_id", sid)) # FETCH LEAD ID
+        
+        results = pipe.execute()
+        messages_raw, summary, user_count, last_act, created, lead_id = results
 
         messages = [json.loads(m) for m in (messages_raw or []) if m]
         actual_user_count = sum(1 for m in messages if m.get("role") == "user")
+        
+        # Calculate derived fields
+        u_count = int(user_count) if user_count else actual_user_count
+        total_msg = len(messages)
 
         return {
-            "session_id": sid, "messages": messages, "summary": summary,
-            "total_messages": len(messages),
-            "user_message_count": int(user_count) if user_count else actual_user_count,
+            "session_id": sid, 
+            "messages": messages, 
+            "summary": summary,
+            "lead_id": lead_id, # INCLUDED IN DATA
+            "total_messages": total_msg,
+            "user_message_count": u_count,
+            "assistant_message_count": total_msg - u_count,
             "input_tokens": sum(m.get("tokens", {}).get("input", 0) for m in messages),
             "output_tokens": sum(m.get("tokens", {}).get("output", 0) for m in messages),
             "created_at": parse_dt(created) or now_ist(),
             "last_activity": parse_dt(last_act) or now_ist(),
         }
-
-    # ---------- ARCHIVE WITH RETRY ----------
+   # ---------- ARCHIVE WITH RETRY ----------
     async def archive_session(self, sid: str) -> bool:
         async with self.semaphore:
             if not await self.acquire_lock(sid):
                 return False
             try:
+                # 1. Check if already archived to avoid duplicates
                 if await self.is_already_archived(sid):
+                    print(f"⏩ Session {sid} already in Postgres. Cleaning Redis...")
+                    await self._cleanup_redis(sid)
                     return True
+
                 data = await self.get_session_data(sid)
                 if not data or not data["messages"]:
+                    print(f"⚠️ No data found for session {sid}")
                     return False
 
-                # Retry logic for transient failures
                 for attempt in range(1, MAX_RETRIES + 1):
                     try:
-                        if await self._insert_to_postgres(data):
+                        print(f"🔄 Archival Attempt {attempt} for {sid}...")
+                        
+                        # 2. Archive to Postgres (Priority 1)
+                        pg_success = await self._insert_to_postgres(data)
+                        
+                        # 3. Archive to Dataverse (Priority 2)
+                        dv_success = await self._insert_to_dataverse(data)
+
+                        # LOGIC CHANGE: If Postgres is OK, we finish and clean Redis.
+                        # We do not let a Dataverse error stop the Postgres archival.
+                        if pg_success:
+                            print(f"✅ Postgres archived for {sid}")
                             await self._cleanup_redis(sid)
-                            log.info(
-                                f"✅ Archived: {sid} ({data['total_messages']} msgs)")
+                            
+                            status_msg = "SUCCESS" if dv_success else "FAILED (Check logs above)"
+                            log.info(f"🏁 Cycle Complete: {sid} | Postgres: OK | Dataverse: {status_msg}")
                             return True
-                    except Exception as e:
-                        if attempt < MAX_RETRIES:
-                            log.warning(
-                                f"⚠️ Retry {attempt}/{MAX_RETRIES} for {sid}: {e}")
-                            await asyncio.sleep(1 * attempt)  # Backoff
                         else:
-                            log.error(
-                                f"❌ Failed after {MAX_RETRIES} attempts: {sid} - {e}")
+                            raise Exception("PostgreSQL insertion returned False")
+
+                    except Exception as e:
+                        print(f"❌ Attempt {attempt} failed: {str(e)}")
+                        if attempt < MAX_RETRIES:
+                            await asyncio.sleep(2)
+                        else:
+                            log.error(f"💀 All retries failed for {sid}")
                 return False
             finally:
                 await self.release_lock(sid)
@@ -188,16 +222,48 @@ class ArchiveWorker:
                     """, values)
         return True
 
+    async def _insert_to_dataverse(self, s: Dict) -> bool:
+        try:
+            print(f"📡 [DATAVERSE] Sending data for {s['session_id']}...")
+            
+            payload = {
+                "zx_chatsummary": s["summary"] or "No summary",
+                "zx_totalinputtokens": s["input_tokens"],
+                "zx_totalmessagecount": s["total_messages"],
+                "zx_totaloutputtokens": s["output_tokens"],
+                "zx_usermessagecount": s["user_message_count"],
+                "zx_assistantmessagecount": s["assistant_message_count"],
+                "zx_postgressessionid": s["session_id"]
+            }
+            if s["lead_id"]:
+                payload["zx_Lead@odata.bind"] = f"/zx_leads({s['lead_id']})"
+
+            # If this line hangs, check your internet or Dataverse URL in .env
+            response = await dataverse.post_to_engagement_history(payload)
+            
+            print(f"📡 [DATAVERSE] Response received: {response.status_code}")
+            
+            if response.status_code in (201, 204):
+                return True
+            else:
+                print(f"❌ [DATAVERSE] Error Body: {response.text}")
+                return False
+        except Exception as e:
+            print(f"💥 [DATAVERSE] Critical Crash: {str(e)}")
+            return False
     # ---------- REDIS CLEANUP ----------
     async def _cleanup_redis(self, sid: str):
         self.redis.setex(self.key("archived", sid),
                          self.retention_days * 86400, "1")
         self.redis.delete(
-            self.key("messages", sid), self.key(
-                "summary", sid), self.key("count", sid),
-            self.key("user_count", sid), self.key(
-                "last_summarized_index", sid),
-            self.key("last_activity", sid), self.key("created_at", sid)
+            self.key("messages", sid), 
+            self.key("summary", sid), 
+            self.key("count", sid),
+            self.key("user_count", sid), 
+            self.key("last_summarized_index", sid),
+            self.key("last_activity", sid), 
+            self.key("created_at", sid),
+            self.key("lead_id", sid) # CLEANUP LEAD ID
         )
 
     # ---------- MAIN LOOP ----------

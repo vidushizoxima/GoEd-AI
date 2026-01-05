@@ -278,17 +278,19 @@ async def check_lead(
     logger.info(f"Checking lead for phone: {phone_number}, email: {email_id}")
 
     try:
-        # Build the OData Filter dynamically based on what is provided
+        # 1. Build the OData Filter dynamically
         filters = []
         if phone_number:
             filters.append(f"zx_mobilenumber eq '{phone_number}'")
-        
         if email_id:
             filters.append(f"zx_emailid eq '{email_id}'")
 
-        # Join filters with 'or' logic
+        if not filters:
+            return {"status": "error", "message": "No search criteria provided"}
+
         filter_query = " or ".join(filters)
 
+        # 2. Prepare Request
         url = (
             f"{BASE_URL}/zx_leads?"
             f"$filter={filter_query}"
@@ -301,6 +303,7 @@ async def check_lead(
             "Accept": "application/json"
         }
 
+        # 3. Call Dataverse
         async with httpx.AsyncClient(timeout=60) as client:
             response = await client.get(url, headers=headers)
             response.raise_for_status()
@@ -311,10 +314,11 @@ async def check_lead(
         if not leads:
             return {"status": "not_found", "message": "No lead found"}
 
+        # 4. Extract Lead ID for the Orchestrator
         lead = leads[0]
         result = {
             "status": "success",
-            "lead_id": lead.get("zx_leadid"),
+            "lead_id": lead.get("zx_leadid"),  # Captured variable
             "email": lead.get("zx_emailid"),
             "phone": lead.get("zx_mobilenumber"),
         }
@@ -376,24 +380,19 @@ async def create_lead(
     interested_branch_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-   reates a lead in Dataverse. Once agent has collected relevant information from user, lead will be created with all the available data. Lead will only be created only if user is new to the system.Create lead with whatever information you have, phone number and name is mandatory.
-
+    Creates a lead in Dataverse once agent has collected relevant information. 
+    Phone number and name are mandatory.
     """
-
     logger.info(f"Creating lead with phone: {phone}")
 
-    # -------------------------
-    # VALIDATION
-    # -------------------------
+    # Validation
     if not phone or not phone.isdigit() or len(phone) != 10:
         return {
             "status": "error",
             "message": "Phone number is mandatory and must be exactly 10 digits."
         }
 
-    # -------------------------
-    # BUILD PAYLOAD
-    # -------------------------
+    # Build Payload
     payload = {
         "zx_mobilenumber": phone,
         "zx_firstname": firstname,
@@ -403,44 +402,24 @@ async def create_lead(
         "zx_pincode": pincode
     }
 
-    if dob:
-        payload["zx_dateofbirth"] = dob
-
-    if gender is not None:
-        payload["zx_gender"] = int(gender)
-
-    if leadsource is not None:
-        payload["zx_leadsource"] = int(leadsource)
-
-    if leadtype is not None:
-        payload["zx_leadtype"] = int(leadtype)
-
-    if leadstatus is not None:
-        payload["zx_leadstatus"] = int(leadstatus)
-
-    if priority is not None:
-        payload["zx_priority"] = int(priority)
-
-    if highestqualification is not None:
-        payload["zx_highestqualification"] = int(highestqualification)
-
+    if dob: payload["zx_dateofbirth"] = dob
+    if gender is not None: payload["zx_gender"] = int(gender)
+    if leadsource is not None: payload["zx_leadsource"] = int(leadsource)
+    if leadtype is not None: payload["zx_leadtype"] = int(leadtype)
+    if leadstatus is not None: payload["zx_leadstatus"] = int(leadstatus)
+    if priority is not None: payload["zx_priority"] = int(priority)
+    if highestqualification is not None: payload["zx_highestqualification"] = int(highestqualification)
+    
     if interested_course_id:
         payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
-
     if interested_branch_id:
         payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
 
-    # Remove None values
+    # Clean None values
     payload = {k: v for k, v in payload.items() if v is not None}
 
-    logger.info(f"Dataverse payload: {payload}")
-
-    # -------------------------
-    # CALL DATAVERSE
-    # -------------------------
     try:
         access_token = await get_token()
-
         headers = {
             "Authorization": f"Bearer {access_token}",
             "Content-Type": "application/json",
@@ -455,13 +434,13 @@ async def create_lead(
             response = await client.post(url, headers=headers, json=payload)
 
             if response.status_code not in (201, 204):
-                logger.error(f"Dataverse error {response.status_code}: {response.text}")
                 return {
                     "status": "error",
                     "message": f"Dataverse error {response.status_code}",
                     "details": response.text
                 }
 
+        # Extract the new Lead ID from the OData-EntityId header
         lead_id = response.headers.get("OData-EntityId")
         if lead_id:
             lead_id = lead_id.split("(")[-1].strip(")")
@@ -469,16 +448,13 @@ async def create_lead(
         return {
             "status": "success",
             "message": "Lead created successfully",
-            "lead_id": lead_id,
+            "lead_id": lead_id,  # Captured variable
             "created_at": time.time()
         }
 
     except Exception as e:
         logger.error(f"Create lead failed: {str(e)}")
-        return {
-            "status": "error",
-            "message": str(e)
-        }
+        return {"status": "error", "message": str(e)}
 
 
 @mcp.tool()
