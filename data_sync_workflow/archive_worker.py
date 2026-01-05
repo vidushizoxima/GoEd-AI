@@ -3,6 +3,7 @@ import json
 import asyncio
 import signal
 import logging
+import httpx
 from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Optional
 from dotenv import load_dotenv
@@ -223,9 +224,11 @@ class ArchiveWorker:
         return True
 
     async def _insert_to_dataverse(self, s: Dict) -> bool:
+        """Sends session summary and individual messages to Dataverse."""
         try:
-            print(f"📡 [DATAVERSE] Sending data for {s['session_id']}...")
+            print(f"📡 [DATAVERSE] Archiving session: {s['session_id']}")
             
+            # 1. Create the Parent Engagement History Record
             payload = {
                 "zx_chatsummary": s["summary"] or "No summary",
                 "zx_totalinputtokens": s["input_tokens"],
@@ -238,19 +241,74 @@ class ArchiveWorker:
             if s["lead_id"]:
                 payload["zx_Lead@odata.bind"] = f"/zx_leads({s['lead_id']})"
 
-            # If this line hangs, check your internet or Dataverse URL in .env
             response = await dataverse.post_to_engagement_history(payload)
             
-            print(f"📡 [DATAVERSE] Response received: {response.status_code}")
-            
-            if response.status_code in (201, 204):
-                return True
-            else:
-                print(f"❌ [DATAVERSE] Error Body: {response.text}")
+            if response.status_code not in (201, 204):
+                print(f"❌ [DATAVERSE] Parent Record Failed: {response.text}")
                 return False
+
+            # Extract Parent ID from Header to link messages
+            # Header format: .../zx_engagementhistories(guid)
+            parent_id = response.headers.get("OData-EntityId", "").split("(")[-1].strip(")")
+            print(f"✅ Parent Engagement History created: {parent_id}")
+
+            # 2. Create Individual Message Records
+            msg_success = await self._insert_messages_to_dataverse(parent_id, s["messages"])
+            return msg_success
+
         except Exception as e:
-            print(f"💥 [DATAVERSE] Critical Crash: {str(e)}")
+            print(f"💥 [DATAVERSE] Critical Error: {str(e)}")
             return False
+
+
+    async def _insert_messages_to_dataverse(self, parent_id: str, messages: List[Dict]) -> bool:
+        """Loops through messages and inserts them into zx_sessionmessagetables."""
+        role_map = {
+            "assistant": 128780000,
+            "user": 128780001
+        }
+        
+        all_messages_ok = True
+        print(f"📡 [DATAVERSE] Sending {len(messages)} messages...")
+
+        for i, msg in enumerate(messages):
+            try:
+                msg_payload = {
+                    "zx_name": f"Msg {i+1}", # Required 'name' field from your schema
+                    "zx_messageorder": i + 1,
+                    "zx_content": msg.get("content", ""),
+                    "zx_role": role_map.get(msg.get("role", "").lower(), 128780001),
+                    "zx_inputtokens": msg.get("tokens", {}).get("input", 0),
+                    "zx_outputtokens": msg.get("tokens", {}).get("output", 0),
+                    # Link to the parent Engagement History record
+                    "zx_SessionID@odata.bind": f"/zx_engagementhistories({parent_id})"
+                }
+
+                # Use the connection client to post to the messages table
+                # Ensure connection.py has a 'post_generic' or update the URL here
+                headers = await self._get_dv_headers()
+                url = f"{os.getenv('DATAVERSE_BASE_URL')}/zx_sessionmessagetables"
+                
+                async with httpx.AsyncClient(timeout=30) as client:
+                    resp = await client.post(url, headers=headers, json=msg_payload)
+                    if resp.status_code not in (201, 204):
+                        print(f"⚠️ Failed message {i+1}: {resp.text}")
+                        all_messages_ok = False
+            
+            except Exception as e:
+                print(f"❌ Error on message {i+1}: {str(e)}")
+                all_messages_ok = False
+
+        return all_messages_ok
+
+    async def _get_dv_headers(self):
+        """Helper to get auth headers."""
+        token = await dataverse.get_token()
+        return {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+        }    
     # ---------- REDIS CLEANUP ----------
     async def _cleanup_redis(self, sid: str):
         self.redis.setex(self.key("archived", sid),
