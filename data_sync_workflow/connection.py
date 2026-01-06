@@ -1,15 +1,15 @@
 import os
 import asyncio
-from typing import Optional, List, Dict
+from typing import Optional, Dict
 from contextlib import asynccontextmanager
 import time
-import json
 import redis
 import asyncpg
 import httpx
 from dotenv import load_dotenv
 
 load_dotenv()
+
 
 # ==================== REDIS CLIENT ====================
 class RedisConnectionPool:
@@ -24,7 +24,7 @@ class RedisConnectionPool:
                 password=os.getenv("REDIS_PASSWORD"),
                 ssl=True,
                 decode_responses=True,
-                socket_timeout=5
+                socket_timeout=5,
             )
         return cls._instance
 
@@ -34,14 +34,16 @@ class RedisConnectionPool:
             cls._instance.close()
             cls._instance = None
 
+
 # ==================== POSTGRES CLIENT ====================
 class PostgresClient:
-    _instance: Optional['PostgresClient'] = None
+    _instance: Optional["PostgresClient"] = None
     _pool: Optional[asyncpg.Pool] = None
     _lock = asyncio.Lock()
 
     async def _get_pool(self) -> asyncpg.Pool:
-        if self._pool: return self._pool
+        if self._pool:
+            return self._pool
         async with self._lock:
             if self._pool is None:
                 self._pool = await asyncpg.create_pool(
@@ -49,7 +51,7 @@ class PostgresClient:
                     password=os.getenv("POSTGRES_PASSWORD"),
                     host=os.getenv("POSTGRES_HOST"),
                     port=int(os.getenv("POSTGRES_PORT")),
-                    database=os.getenv("POSTGRES_DATABASE")
+                    database=os.getenv("POSTGRES_DATABASE"),
                 )
             return self._pool
 
@@ -60,15 +62,16 @@ class PostgresClient:
             yield conn
 
     @classmethod
-    def get_client(cls) -> 'PostgresClient':
+    def get_client(cls) -> "PostgresClient":
         if cls._instance is None:
             cls._instance = cls()
         return cls._instance
 
 # ==================== DATAVERSE CLIENT ====================
 class DataverseClient:
-    """Handles OData connections to Dataverse with auto-refreshing tokens."""
-    _instance: Optional['DataverseClient'] = None
+    """Handles OData connections to Dataverse with auto-refreshing tokens and reusable HTTP client."""
+
+    _instance: Optional["DataverseClient"] = None
 
     def __init__(self):
         self.base_url = os.getenv("DATAVERSE_BASE_URL")
@@ -76,16 +79,31 @@ class DataverseClient:
         self.client_id = os.getenv("AZURE_CLIENT_ID")
         self.client_secret = os.getenv("AZURE_CLIENT_SECRET")
         self.scope = os.getenv("AZURE_SCOPE")
-        
+
         # Token Cache
         self._access_token: Optional[str] = None
-        self._expiry_time: float = 0 
+        self._expiry_time: float = 0
+
+        # Reusable HTTP client for better performance
+        self._http_client: Optional[httpx.AsyncClient] = None
 
     @classmethod
-    def get_client(cls) -> 'DataverseClient':
+    def get_client(cls) -> "DataverseClient":
         if cls._instance is None:
             cls._instance = cls()
         return cls._instance
+
+    async def _get_http_client(self) -> httpx.AsyncClient:
+        """Get or create a reusable HTTP client."""
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(timeout=60)
+        return self._http_client
+
+    async def close(self):
+        """Close the HTTP client when done."""
+        if self._http_client and not self._http_client.is_closed:
+            await self._http_client.aclose()
+            self._http_client = None
 
     async def get_token(self) -> str:
         """Fetch or refresh access token with a 5-minute safety buffer."""
@@ -95,40 +113,39 @@ class DataverseClient:
 
         url = f"https://login.microsoftonline.com/{self.tenant_id}/oauth2/v2.0/token"
         data = {
-            "client_id": self.client_id, "client_secret": self.client_secret,
-            "scope": self.scope, "grant_type": "client_credentials"
+            "client_id": self.client_id,
+            "client_secret": self.client_secret,
+            "scope": self.scope,
+            "grant_type": "client_credentials",
         }
-        
-        async with httpx.AsyncClient() as client:
-            resp = await client.post(url, data=data)
-            resp.raise_for_status()
-            res_json = resp.json()
-            self._access_token = res_json["access_token"]
-            self._expiry_time = current_time + res_json["expires_in"]
-            return self._access_token
 
-    async def post_record(self, entity_set: str, payload: dict):
-        """Generic method to post to any Dataverse table."""
+        client = await self._get_http_client()
+        resp = await client.post(url, data=data)
+        resp.raise_for_status()
+        res_json = resp.json()
+        self._access_token = res_json["access_token"]
+        self._expiry_time = current_time + res_json["expires_in"]
+        return self._access_token
+
+    async def get_headers(self) -> Dict[str, str]:
+        """Get authenticated headers for Dataverse API calls."""
         token = await self.get_token()
-        headers = {
+        return {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
             "OData-MaxVersion": "4.0",
-            "OData-Version": "4.0"
+            "OData-Version": "4.0",
         }
-        async with httpx.AsyncClient(timeout=60) as client:
-            url = f"{self.base_url}/{entity_set}"
-            return await client.post(url, headers=headers, json=payload)
 
-    async def post_to_engagement_history(self, payload: dict):
-        """Helper for parent table."""
-        return await self.post_record("zx_engagementhistories", payload)
+    async def post_record(self, entity_set: str, payload: dict) -> httpx.Response:
+        """Generic method to post to any Dataverse table."""
+        client = await self._get_http_client()
+        headers = await self.get_headers()
+        url = f"{self.base_url}/{entity_set}"
+        return await client.post(url, headers=headers, json=payload)
 
-    async def post_to_session_messages(self, payload: dict):
-        """Helper for child table."""
-        return await self.post_record("zx_sessionmessagetables", payload)
 
-# Global instances
+# ==================== GLOBAL INSTANCES ====================
 postgres = PostgresClient.get_client()
 dataverse = DataverseClient.get_client()
