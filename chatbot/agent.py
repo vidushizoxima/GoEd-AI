@@ -214,15 +214,33 @@ async def process_query(query: str, session_id: str):
                 except Exception as e:
                     print(f"⚠️ [LEAD TRACKING] Critical error parsing output: {e}")
 
-            # Emit tool results for UI visibility (unchanged)
+            # Emit tool results for UI visibility
+            # Serialize properly as JSON to avoid Python single-quote issues
             tool_content = token.content
             if isinstance(tool_content, list):
-                tool_content = " ".join([str(item) for item in tool_content])
+                # Convert list of dicts to proper JSON array
+                serialized_items = []
+                for item in tool_content:
+                    if hasattr(item, 'model_dump'):
+                        # Pydantic model - convert to dict
+                        serialized_items.append(item.model_dump())
+                    elif hasattr(item, '__dict__'):
+                        # Object with __dict__
+                        serialized_items.append(vars(item))
+                    elif isinstance(item, dict):
+                        serialized_items.append(item)
+                    else:
+                        serialized_items.append(str(item))
+                tool_content = json.dumps(serialized_items)
+            elif isinstance(tool_content, dict):
+                tool_content = json.dumps(tool_content)
+            elif not isinstance(tool_content, str):
+                tool_content = str(tool_content)
 
             yield {
                 "type": "tool_result",
                 "tool_name": token.name or "unknown",
-                "content": str(tool_content),
+                "content": tool_content,
                 "node": metadata.get('langgraph_node', 'tools') if metadata else 'tools'
             }
     # Save assistant response with exact token counts

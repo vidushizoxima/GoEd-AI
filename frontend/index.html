@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Chatbot Widget - Test Page</title>
+    
+    <!-- Widget Styles -->
+    <link rel="stylesheet" href="styles/widget.css">
+    
+    <!-- Page Styles (for demo) -->
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            padding: 20px;
+        }
+        
+        .container {
+            max-width: 800px;
+            text-align: center;
+        }
+        
+        h1 {
+            font-size: 48px;
+            margin-bottom: 16px;
+            font-weight: 700;
+        }
+        
+        p {
+            font-size: 20px;
+            opacity: 0.9;
+            margin-bottom: 32px;
+            line-height: 1.6;
+        }
+        
+        .controls {
+            display: flex;
+            gap: 16px;
+            justify-content: center;
+            flex-wrap: wrap;
+            margin-top: 32px;
+        }
+        
+        button {
+            background: white;
+            color: #667eea;
+            border: none;
+            padding: 12px 24px;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+        }
+        
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.2);
+        }
+        
+        button:active {
+            transform: translateY(0);
+        }
+        
+        .debug-panel {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+            border-radius: 12px;
+            padding: 24px;
+            margin-top: 48px;
+            text-align: left;
+        }
+        
+        .debug-panel h3 {
+            margin-bottom: 16px;
+            font-size: 20px;
+        }
+        
+        .debug-panel pre {
+            background: rgba(0, 0, 0, 0.3);
+            padding: 16px;
+            border-radius: 8px;
+            overflow-x: auto;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+        
+        .feature-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 24px;
+            margin-top: 48px;
+        }
+        
+        .feature-card {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+            border-radius: 12px;
+            padding: 24px;
+            text-align: left;
+        }
+        
+        .feature-card h3 {
+            font-size: 18px;
+            margin-bottom: 8px;
+        }
+        
+        .feature-card p {
+            font-size: 14px;
+            opacity: 0.8;
+            margin: 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🤖 Education Chatbot Widget</h1>
+        <p>
+            This is a test page for the chatbot widget. Click the chat bubble in the bottom-right corner to start chatting!
+        </p>
+        
+        <div class="controls">
+            <button onclick="ChatbotWidget.open()">Open Chat</button>
+            <button onclick="ChatbotWidget.close()">Close Chat</button>
+            <button onclick="ChatbotWidget.sendMessage('What MBA courses do you have?')">
+                Send Test Message
+            </button>
+            <button onclick="showSessionInfo()">Show Session Info</button>
+            <button onclick="ChatbotWidget.clearSession(); alert('Session cleared! Refresh page.')">
+                Clear Session
+            </button>
+        </div>
+        
+        <div class="feature-grid">
+            <div class="feature-card">
+                <h3>✨ Streaming Responses</h3>
+                <p>Real-time token-by-token streaming for natural conversation flow</p>
+            </div>
+            <div class="feature-card">
+                <h3>💾 Session Persistence</h3>
+                <p>Sessions persist in localStorage with 7-day expiry</p>
+            </div>
+            <div class="feature-card">
+                <h3>🔄 Returning Users</h3>
+                <p>Automatic recognition of returning users via lead_id</p>
+            </div>
+            <div class="feature-card">
+                <h3>📱 Responsive Design</h3>
+                <p>Works seamlessly on desktop, tablet, and mobile devices</p>
+            </div>
+        </div>
+        
+        <div class="debug-panel">
+            <h3>📊 Debug Information</h3>
+            <pre id="debug-info">Click "Show Session Info" to see session details</pre>
+        </div>
+    </div>
+
+    <!-- Widget Scripts (Load in order) -->
+    <script src="src/config.js"></script>
+    <script src="src/session-manager.js"></script>
+    <script src="src/api-client.js"></script>
+    <script src="src/ui-manager.js"></script>
+    <script src="src/chatbot-widget.js"></script>
+    
+    <!-- Initialize Widget -->
+    <script>
+        // Configuration
+        const widgetConfig = {
+            apiUrl: 'http://localhost:8000',
+            primaryColor: '#667eea',
+            position: 'bottom-right',
+            theme: 'light',
+            sessionExpiryDays: 7,
+            placeholder: 'Type your message...',
+            greeting: 'Hi! Welcome to our college. How can I help you today?'
+        };
+        
+        // Initialize widget
+        ChatbotWidget.init(widgetConfig);
+        
+        // Debug function
+        function showSessionInfo() {
+            const info = ChatbotWidget.getSessionInfo();
+            const debugEl = document.getElementById('debug-info');
+            debugEl.textContent = JSON.stringify(info, null, 2);
+            console.log('Session Info:', info);
+        }
+        
+        // Log when widget is ready
+        console.log('Chatbot widget loaded and ready to use!');
+        console.log('Commands:');
+        console.log('- ChatbotWidget.open()');
+        console.log('- ChatbotWidget.close()');
+        console.log('- ChatbotWidget.sendMessage("hello")');
+        console.log('- ChatbotWidget.getSessionInfo()');
+        console.log('- ChatbotWidget.clearSession()');
+    </script>
+</body>
+</html>

@@ -272,8 +272,8 @@ async def check_lead(
     email_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Checks Dataverse Lead table for the given phone number or email ID. 
-    Call this tool whenever a user provides a phone number, an email, or both.
+    Checks Dataverse Lead table for the given phone number or email ID. This tool is mandatory.
+    Call this tool always a user provides a phone number, an email, or both. This tool will be called immediatly after getting phone number/email.
     """
     logger.info(f"Checking lead for phone: {phone_number}, email: {email_id}")
 
