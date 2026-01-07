@@ -272,8 +272,9 @@ async def check_lead(
     email_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Checks Dataverse Lead table for the given phone number or email ID. 
-    Call this tool whenever a user provides a phone number, an email, or both.
+    Checks Dataverse Lead table for the given phone number or email ID. This tool is mandatory.
+
+    Call this tool always a user provides a phone number, an email, or both. This tool will be called immediatly after getting phone number/email.
     """
     logger.info(f"Checking lead for phone: {phone_number}, email: {email_id}")
 
@@ -364,8 +365,7 @@ async def send_email(to_email: str, subject: str, html_body: str) -> str:
 @mcp.tool()
 async def create_lead(
     phone: str,
-    firstname: Optional[str] = None,
-    lastname: Optional[str] = None,
+    leadname: Optional[str] = None,
     email: Optional[str] = None,
     city: Optional[str] = None,
     pincode: Optional[str] = None,
@@ -380,8 +380,8 @@ async def create_lead(
     interested_branch_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Creates a lead in Dataverse once agent has collected relevant information. 
-    Phone number and name are mandatory.
+    Creates a lead in Dataverse once agent has collected relevant information. You need basic details like phone and name to be there.
+    Do not forget to call this tool after getting information.
     """
     logger.info(f"Creating lead with phone: {phone}")
 
@@ -395,8 +395,7 @@ async def create_lead(
     # Build Payload
     payload = {
         "zx_mobilenumber": phone,
-        "zx_firstname": firstname,
-        "zx_lastname": lastname,
+        "zx_leadname": leadname,
         "zx_emailid": email,
         "zx_city": city,
         "zx_pincode": pincode
@@ -415,7 +414,7 @@ async def create_lead(
     if interested_branch_id:
         payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
 
-    # Clean None values
+   
     payload = {k: v for k, v in payload.items() if v is not None}
 
     try:
