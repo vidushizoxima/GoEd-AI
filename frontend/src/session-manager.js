@@ -13,13 +13,14 @@ class SessionManager {
     }
 
     /**
-     * Generate a unique session ID
-     * Format: sess_timestamp_randomhex
+     * Generate a unique session ID using Web Crypto API
+     * Format: sess_<uuid>
+     * 
+     * Uses crypto.randomUUID() for cryptographically secure random IDs
+     * More secure than Math.random() and standards-compliant
      */
     generateSessionId() {
-        const timestamp = Date.now();
-        const randomHex = Math.random().toString(36).substring(2, 10);
-        return `sess_${timestamp}_${randomHex}`;
+        return `sess_${crypto.randomUUID()}`;
     }
 
     /**

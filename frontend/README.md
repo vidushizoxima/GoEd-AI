@@ -54,12 +54,38 @@ frontend/
 
 ## 🔧 Configuration
 
+### Runtime Configuration (Recommended for Deployment)
+
+Edit `env.js` to configure the widget **without rebuilding**. Perfect for changing settings after deployment:
+
+```javascript
+// env.js - Edit this file on your server after deployment
+window.CHATBOT_ENV = {
+    API_URL: 'https://your-api.azurewebsites.net',
+    SESSION_EXPIRY_DAYS: 7,
+    PRIMARY_COLOR: '#667eea',
+    THEME: 'light',
+    WIDGET_POSITION: 'bottom-right',
+    GREETING_MESSAGE: 'Hi! How can I help you today?',
+    PLACEHOLDER_TEXT: 'Type your message...',
+    WIDGET_WIDTH: '380px',
+    WIDGET_HEIGHT: '600px'
+};
+```
+
+**Benefits:**
+- ✅ No rebuild required
+- ✅ Change API URL instantly
+- ✅ Update colors/messages on the fly
+- ✅ Perfect for multi-environment deployments
+
+### JavaScript Configuration (Optional Override)
+
+You can also override settings programmatically:
+
 ```javascript
 ChatbotWidget.init({
-  // Required
-  apiUrl: 'http://localhost:8000',
-  
-  // Optional
+  apiUrl: 'http://localhost:8000',  // Overrides env.js
   primaryColor: '#667eea',
   position: 'bottom-right',  // or 'bottom-left'
   theme: 'light',            // or 'dark'
@@ -68,6 +94,69 @@ ChatbotWidget.init({
   greeting: 'Hi! How can I help you today?'
 });
 ```
+
+### Post-Deployment Configuration Changes
+
+**To change config after deployment:**
+
+1. SSH into your server
+2. Edit `env.js`:
+   ```bash
+   nano /var/www/chatbot/env.js
+   ```
+3. Change values (e.g., `API_URL`)
+4. Save and exit
+5. Changes take effect immediately on page refresh!
+
+**No rebuild or redeploy needed!**
+
+---
+
+## 🔄 Session Management
+
+### Session Lifecycle
+
+```
+Page Load → Check localStorage → Session exists?
+    ├─ NO  → Create new session (sess_<uuid>)
+    └─ YES → Generate new session_id, keep lead_id
+             (Each page load = new conversation session)
+
+User sends message → Stored in Redis (backend)
+    └─ Every 5 user messages → Auto-summary created
+
+Lead captured → lead_id stored in:
+    ├─ localStorage (frontend)
+    ├─ Redis (backend session)
+    └─ Persists across sessions
+
+Session inactive > X minutes → Archive Worker:
+    ├─ Save to PostgreSQL
+    ├─ Save to Dataverse (linked to lead_id)
+    └─ Clean up Redis
+```
+
+### Session Keys
+
+| Location | Key | Purpose |
+|----------|-----|---------|
+| **Browser localStorage** | `chatbot_session` | Full session object with user info |
+| **Redis** | `messages:list:{session_id}` | Conversation history |
+| **Redis** | `lead_id:{session_id}` | CRM lead reference |
+| **Redis** | `summary:{session_id}` | Rolling summary (every 5 msgs) |
+| **PostgreSQL** | `sessions.session_id` | Archived conversation |
+| **Dataverse** | `zx_postgressessionid` | Cross-system sync ID |
+
+### Important Behaviors
+
+1. **New session_id per page load** - Each refresh/new tab = new conversation
+2. **Lead info persists** - `lead_id`, phone, email, name survive across sessions
+3. **7-day expiry** - Sessions expire after 7 days of inactivity (default)
+4. **Rolling summaries** - Every 5 user messages trigger LLM-based summary
+5. **Cryptographically secure IDs** - Uses `crypto.randomUUID()` not `Math.random()`
+
+---
+
 
 ## 📚 API Reference
 

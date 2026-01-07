@@ -110,33 +110,8 @@ class APIClient {
             return null;
         }
     }
-
-    /**
-     * Get session transcript (optional - for debugging)
-     */
-    async getTranscript(sessionId) {
-        try {
-            const response = await fetch(`${this.baseUrl}/session/${sessionId}/transcript`);
-            return await response.json();
-        } catch (error) {
-            console.error('Error fetching transcript:', error);
-            return null;
-        }
-    }
-
-    /**
-     * Health check
-     */
-    async checkHealth() {
-        try {
-            const response = await fetch(`${this.baseUrl}/health`);
-            return response.ok;
-        } catch (error) {
-            console.error('Health check failed:', error);
-            return false;
-        }
-    }
 }
 
 // Export for use in other modules
 window.APIClient = APIClient;
+
