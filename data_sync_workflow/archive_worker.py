@@ -1,46 +1,52 @@
+"""
+Archive Worker - Session Archival Orchestrator
+
+Orchestrates the archival of inactive chat sessions from Redis to:
+- PostgreSQL (primary storage)
+- Dataverse (CRM integration)
+
+Features:
+- LLM-based final summary generation
+- Batch processing for efficiency
+- Graceful shutdown handling
+"""
 import os
+import sys
 import json
 import asyncio
 import signal
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import List, Dict, Optional
 from dotenv import load_dotenv
-from connection import RedisConnectionPool, postgres, dataverse
+
+from connection import RedisConnectionPool, postgres, dataverse, llm
+from postgres_ops import archive_to_postgres
+from dataverse_ops import archive_to_dataverse
+from llm_ops import batch_summarize_sessions
+from utils import now_ist, parse_dt
 
 # ==================== CONFIG ====================
-IST = timezone(timedelta(hours=5, minutes=30))
 load_dotenv()
 
 SESSION_INACTIVITY_MINUTES = int(os.getenv("SESSION_INACTIVITY_MINUTES"))
 ARCHIVE_BATCH_SIZE = int(os.getenv("ARCHIVE_BATCH_SIZE"))
-REDIS_ARCHIVE_RETENTION_DAYS = int(os.getenv("REDIS_ARCHIVE_RETENTION_DAYS"))
 WORKER_INTERVAL_SECONDS = int(os.getenv("ARCHIVE_WORKER_INTERVAL_SECONDS"))
+ARCHIVED_KEY_TTL_SECONDS = 2 * 3600  # 2 hours - Redis auto-expires archived:{sid} keys
 MAX_PARALLEL_ARCHIVES = 10
 MAX_RETRIES = 3
+LLM_CONCURRENCY = 5  # Max concurrent LLM summarization calls
 
 # ==================== LOGGING ====================
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)-7s | %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
+# Use StreamHandler with explicit flush to avoid buffering issues
+handler = logging.StreamHandler(sys.stdout)
+handler.setFormatter(logging.Formatter(
+    "%(asctime)s | %(levelname)-7s | %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S"
+))
+handler.flush = sys.stdout.flush  # Force immediate flush
+logging.basicConfig(level=logging.INFO, handlers=[handler])
 log = logging.getLogger("archive_worker")
-
-
-# ==================== HELPERS ====================
-def now_ist() -> datetime:
-    return datetime.now(IST)
-
-
-def parse_dt(value: Optional[str]) -> Optional[datetime]:
-    if not value:
-        return None
-    try:
-        dt = datetime.fromisoformat(value)
-        return dt if dt.tzinfo else dt.replace(tzinfo=IST)
-    except Exception:
-        return None
 
 
 # ==================== WORKER ====================
@@ -55,14 +61,14 @@ class ArchiveWorker:
         "last_summarized_index": "last_summarized_index:{}",
         "archived": "archived:{}",
         "lock": "archive_lock:{}",
-        "lead_id": "lead_id:{}",  # NEW KEY ADDED
+        "lead_id": "lead_id:{}",
+        "summary_in_progress": "summary_in_progress:{}",
     }
 
     def __init__(self):
         self.redis = RedisConnectionPool.get_client()
         self.inactivity_threshold = timedelta(minutes=SESSION_INACTIVITY_MINUTES)
         self.batch_size = ARCHIVE_BATCH_SIZE
-        self.retention_days = REDIS_ARCHIVE_RETENTION_DAYS
         self.semaphore = asyncio.Semaphore(MAX_PARALLEL_ARCHIVES)
         self.shutdown_event = asyncio.Event()
         self._setup_signal_handlers()
@@ -75,29 +81,58 @@ class ArchiveWorker:
     def key(self, name: str, sid: str) -> str:
         return self.KEYS[name].format(sid)
 
+    # ---------- ASYNC REDIS HELPERS ----------
+    async def _redis_scan(self, cursor: int, match: str, count: int):
+        """Async wrapper for Redis SCAN."""
+        return await asyncio.to_thread(self.redis.scan, cursor, match=match, count=count)
+
+    async def _redis_get(self, key: str):
+        """Async wrapper for Redis GET."""
+        return await asyncio.to_thread(self.redis.get, key)
+
+    async def _redis_set(self, key: str, value: str, **kwargs):
+        """Async wrapper for Redis SET."""
+        return await asyncio.to_thread(self.redis.set, key, value, **kwargs)
+
+    async def _redis_setex(self, key: str, ttl: int, value: str):
+        """Async wrapper for Redis SETEX."""
+        return await asyncio.to_thread(self.redis.setex, key, ttl, value)
+
+    async def _redis_delete(self, *keys: str):
+        """Async wrapper for Redis DELETE."""
+        return await asyncio.to_thread(self.redis.delete, *keys)
+
+    async def _redis_pipeline_execute(self, pipe):
+        """Async wrapper for pipeline execution."""
+        return await asyncio.to_thread(pipe.execute)
+
     # ---------- SESSION DISCOVERY ----------
     async def find_inactive_sessions(self) -> List[str]:
         cutoff = now_ist() - self.inactivity_threshold
         inactive = []
         cursor = 0
         while True:
-            cursor, keys = self.redis.scan(cursor, match="last_activity:*", count=200)
+            cursor, keys = await self._redis_scan(cursor, "last_activity:*", 200)
             for key in keys:
                 key = key.decode() if isinstance(key, bytes) else key
                 session_id = key.split("last_activity:")[-1]
-                last_activity = parse_dt(self.redis.get(key))
+                last_activity = parse_dt(await self._redis_get(key))
                 if last_activity and last_activity < cutoff:
                     inactive.append(session_id)
             if cursor == 0:
                 break
         return inactive
 
+    # NOTE: Archived session cleanup is now automatic via Redis TTL (2 hours)
+    # No manual cleanup needed - keys expire automatically
+
     # ---------- LOCKING ----------
     async def acquire_lock(self, sid: str) -> bool:
-        return self.redis.set(self.key("lock", sid), "1", nx=True, ex=300) is True
+        result = await self._redis_set(self.key("lock", sid), "1", nx=True, ex=300)
+        return result is True
 
     async def release_lock(self, sid: str):
-        self.redis.delete(self.key("lock", sid))
+        await self._redis_delete(self.key("lock", sid))
 
     # ---------- IDEMPOTENCY CHECK ----------
     async def is_already_archived(self, sid: str) -> bool:
@@ -115,15 +150,15 @@ class ArchiveWorker:
         pipe.get(self.key("user_count", sid))
         pipe.get(self.key("last_activity", sid))
         pipe.get(self.key("created_at", sid))
-        pipe.get(self.key("lead_id", sid))  # FETCH LEAD ID
+        pipe.get(self.key("lead_id", sid))
+        pipe.get(self.key("last_summarized_index", sid))
 
-        results = pipe.execute()
-        messages_raw, summary, user_count, last_act, created, lead_id = results
+        results = await self._redis_pipeline_execute(pipe)
+        messages_raw, summary, user_count, last_act, created, lead_id, last_summarized_idx = results
 
         messages = [json.loads(m) for m in (messages_raw or []) if m]
         actual_user_count = sum(1 for m in messages if m.get("role") == "user")
 
-        # Calculate derived fields
         u_count = int(user_count) if user_count else actual_user_count
         total_msg = len(messages)
 
@@ -131,7 +166,8 @@ class ArchiveWorker:
             "session_id": sid,
             "messages": messages,
             "summary": summary,
-            "lead_id": lead_id,  # INCLUDED IN DATA
+            "last_summarized_index": int(last_summarized_idx) if last_summarized_idx else None,
+            "lead_id": lead_id,
             "total_messages": total_msg,
             "user_message_count": u_count,
             "assistant_message_count": total_msg - u_count,
@@ -142,50 +178,43 @@ class ArchiveWorker:
         }
 
     # ---------- ARCHIVE WITH RETRY ----------
-    async def archive_session(self, sid: str) -> bool:
+    async def archive_session_with_data(self, data: Dict) -> bool:
+        """
+        Archive a session using pre-fetched and pre-summarized data.
+        Summary is already generated via batch_summarize_sessions().
+        """
+        sid = data["session_id"]
+        
         async with self.semaphore:
             if not await self.acquire_lock(sid):
                 return False
             try:
-                # 1. Check if already archived to avoid duplicates
+                # 1. Check if already archived
                 if await self.is_already_archived(sid):
-                    print(f"⏩ Session {sid} already in Postgres. Cleaning Redis...")
+                    log.info(f"⏩ Session {sid} already in Postgres. Cleaning Redis...")
                     await self._cleanup_redis(sid)
                     return True
 
-                data = await self.get_session_data(sid)
-                if not data or not data["messages"]:
-                    print(f"⚠️ No data found for session {sid}")
-                    return False
-
                 for attempt in range(1, MAX_RETRIES + 1):
                     try:
-                        print(f"🔄 Archival Attempt {attempt} for {sid}...")
+                        log.info(f"🔄 Archival Attempt {attempt} for {sid}...")
 
                         # 2. Archive to Postgres (Priority 1)
-                        pg_success = await self._insert_to_postgres(data)
+                        pg_success = await archive_to_postgres(postgres, data, self.batch_size)
 
                         # 3. Archive to Dataverse (Priority 2)
-                        dv_success = await self._insert_to_dataverse(data)
+                        dv_success = await archive_to_dataverse(dataverse, data)
 
-                        # LOGIC CHANGE: If Postgres is OK, we finish and clean Redis.
-                        # We do not let a Dataverse error stop the Postgres archival.
                         if pg_success:
-                            print(f"✅ Postgres archived for {sid}")
                             await self._cleanup_redis(sid)
-
-                            status_msg = (
-                                "SUCCESS" if dv_success else "FAILED (Check logs above)"
-                            )
-                            log.info(
-                                f"🏁 Cycle Complete: {sid} | Postgres: OK | Dataverse: {status_msg}"
-                            )
+                            status_msg = "SUCCESS" if dv_success else "FAILED"
+                            log.info(f"🏁 Cycle Complete: {sid} | Postgres: OK | Dataverse: {status_msg}")
                             return True
                         else:
                             raise Exception("PostgreSQL insertion returned False")
 
                     except Exception as e:
-                        print(f"❌ Attempt {attempt} failed: {str(e)}")
+                        log.error(f"❌ Attempt {attempt} failed: {str(e)}")
                         if attempt < MAX_RETRIES:
                             await asyncio.sleep(2)
                         else:
@@ -194,156 +223,12 @@ class ArchiveWorker:
             finally:
                 await self.release_lock(sid)
 
-    # ---------- POSTGRES ----------
-    async def _insert_to_postgres(self, s: Dict) -> bool:
-        async with postgres.acquire() as conn:
-            async with conn.transaction():
-                ts = now_ist()
-                await conn.execute(
-                    """
-                    INSERT INTO sessions (session_id, session_started_at, created_on, last_activity_at, 
-                        updated_on, summary, user_message_count, total_message_count, 
-                        total_input_tokens, total_output_tokens)
-                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-                    ON CONFLICT (session_id) DO UPDATE SET
-                        last_activity_at = EXCLUDED.last_activity_at, updated_on = EXCLUDED.updated_on,
-                        summary = EXCLUDED.summary, user_message_count = EXCLUDED.user_message_count,
-                        total_message_count = EXCLUDED.total_message_count,
-                        total_input_tokens = EXCLUDED.total_input_tokens,
-                        total_output_tokens = EXCLUDED.total_output_tokens
-                """,
-                    s["session_id"],
-                    s["created_at"],
-                    ts,
-                    s["last_activity"],
-                    ts,
-                    s["summary"],
-                    s["user_message_count"],
-                    s["total_messages"],
-                    s["input_tokens"],
-                    s["output_tokens"],
-                )
-
-                for i in range(0, len(s["messages"]), self.batch_size):
-                    batch = s["messages"][i : i + self.batch_size]
-                    values = [
-                        (
-                            s["session_id"],
-                            i + j,
-                            m.get("role"),
-                            m.get("content"),
-                            m.get("tokens", {}).get("input", 0),
-                            m.get("tokens", {}).get("output", 0),
-                            parse_dt(m.get("timestamp")) or ts,
-                            ts,
-                            ts,
-                        )
-                        for j, m in enumerate(batch)
-                    ]
-                    await conn.executemany(
-                        """
-                        INSERT INTO session_messages (session_id, message_order, role, content,
-                            input_tokens, output_tokens, message_timestamp, created_on, updated_on)
-                        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-                        ON CONFLICT (session_id, message_order) DO NOTHING
-                    """,
-                        values,
-                    )
-        return True
-
-    async def _insert_to_dataverse(self, s: Dict) -> bool:
-        """Sends session summary and individual messages to Dataverse."""
-        try:
-            print(f"📡 [DATAVERSE] Archiving session: {s['session_id']}")
-
-            # 1. Create the Parent Engagement History Record
-            payload = {
-                "zx_chatsummary": s["summary"] or "No summary",
-                "zx_totalinputtokens": s["input_tokens"],
-                "zx_totalmessagecount": s["total_messages"],
-                "zx_totaloutputtokens": s["output_tokens"],
-                "zx_usermessagecount": s["user_message_count"],
-                "zx_assistantmessagecount": s["assistant_message_count"],
-                "zx_postgressessionid": s["session_id"],
-            }
-            if s["lead_id"]:
-                payload["zx_Lead@odata.bind"] = f"/zx_leads({s['lead_id']})"
-
-            response = await dataverse.post_record("zx_engagementhistories", payload)
-
-            if response.status_code not in (201, 204):
-                print(f"❌ [DATAVERSE] Parent Record Failed: {response.text}")
-                return False
-
-            # Extract Parent ID from Header to link messages
-            parent_id = (
-                response.headers.get("OData-EntityId", "").split("(")[-1].strip(")")
-            )
-            print(f"✅ Parent Engagement History created: {parent_id}")
-
-            # 2. Create Individual Message Records (parallelized)
-            msg_success = await self._insert_messages_to_dataverse(
-                parent_id, s["messages"]
-            )
-            return msg_success
-
-        except Exception as e:
-            print(f"💥 [DATAVERSE] Critical Error: {str(e)}")
-            return False
-
-    async def _insert_messages_to_dataverse(
-        self, parent_id: str, messages: List[Dict]
-    ) -> bool:
-        """Insert messages into zx_sessionmessagetables using parallel batches."""
-        ROLE_MAP = {"assistant": 128780000, "user": 128780001}
-        BATCH_SIZE = 5  # Control concurrency to avoid rate limits
-
-        print(f"📡 [DATAVERSE] Sending {len(messages)} messages in parallel batches...")
-
-        async def insert_single_message(i: int, msg: Dict) -> bool:
-            """Insert a single message and return success status."""
-            try:
-                msg_payload = {
-                    "zx_name": f"Msg {i + 1}",
-                    "zx_messageorder": i + 1,
-                    "zx_content": msg.get("content", ""),
-                    "zx_role": ROLE_MAP.get(msg.get("role", "").lower(), 128780001),
-                    "zx_inputtokens": msg.get("tokens", {}).get("input", 0),
-                    "zx_outputtokens": msg.get("tokens", {}).get("output", 0),
-                    "zx_SessionID@odata.bind": f"/zx_engagementhistories({parent_id})",
-                }
-
-                resp = await dataverse.post_record(
-                    "zx_sessionmessagetables", msg_payload
-                )
-                if resp.status_code not in (201, 204):
-                    print(f"⚠️ Failed message {i + 1}: {resp.text}")
-                    return False
-                return True
-            except Exception as e:
-                print(f"❌ Error on message {i + 1}: {str(e)}")
-                return False
-
-        # Process messages in parallel batches
-        all_results = []
-        for batch_start in range(0, len(messages), BATCH_SIZE):
-            batch = list(
-                enumerate(
-                    messages[batch_start : batch_start + BATCH_SIZE], start=batch_start
-                )
-            )
-            results = await asyncio.gather(
-                *[insert_single_message(i, msg) for i, msg in batch],
-                return_exceptions=True,
-            )
-            all_results.extend(r if isinstance(r, bool) else False for r in results)
-
-        return all(all_results)
-
     # ---------- REDIS CLEANUP ----------
     async def _cleanup_redis(self, sid: str):
-        self.redis.setex(self.key("archived", sid), self.retention_days * 86400, "1")
-        self.redis.delete(
+        """Clean up all session keys from Redis after archival."""
+        # Set archived marker with 2hr TTL - auto-expires, no cleanup scheduler needed
+        await self._redis_setex(self.key("archived", sid), ARCHIVED_KEY_TTL_SECONDS, "1")
+        await self._redis_delete(
             self.key("messages", sid),
             self.key("summary", sid),
             self.key("count", sid),
@@ -351,22 +236,51 @@ class ArchiveWorker:
             self.key("last_summarized_index", sid),
             self.key("last_activity", sid),
             self.key("created_at", sid),
-            self.key("lead_id", sid),  # CLEANUP LEAD ID
+            self.key("lead_id", sid),
+            self.key("summary_in_progress", sid),
         )
 
     # ---------- MAIN LOOP ----------
     async def run_archive_cycle(self):
         try:
-            sessions = await self.find_inactive_sessions()
-            if not sessions:
-                log.info("No inactive sessions found")
-                return
-            log.info(f"🔍 Found {len(sessions)} inactive session(s)")
-            await asyncio.gather(
-                *[self.archive_session(s) for s in sessions], return_exceptions=True
-            )
+            await self._archive_inactive_sessions()
         except Exception as e:
             log.error(f"❌ Cycle error: {e}")
+
+    async def _archive_inactive_sessions(self):
+        """Find and archive inactive sessions with batch summarization."""
+        sessions = await self.find_inactive_sessions()
+        if not sessions:
+            log.info("No inactive sessions found")
+            return
+
+        log.info(f"🔍 Found {len(sessions)} inactive session(s)")
+
+        # Fetch all session data
+        session_data_list = []
+        for sid in sessions:
+            data = await self.get_session_data(sid)
+            if data and data["messages"]:
+                session_data_list.append(data)
+
+        if not session_data_list:
+            return
+
+        # Batch summarize all sessions with concurrency control
+        try:
+            await batch_summarize_sessions(llm, postgres, session_data_list, LLM_CONCURRENCY)
+        except Exception as e:
+            log.error(f"⚠️ Batch summarization failed: {e}. Proceeding with archival...")
+            # Set fallback summary for sessions without one
+            for data in session_data_list:
+                if not data.get("summary"):
+                    data["summary"] = "Summary generation failed."
+
+        # Archive each session with pre-summarized data
+        await asyncio.gather(
+            *[self.archive_session_with_data(data) for data in session_data_list],
+            return_exceptions=True
+        )
 
     async def run_continuously(self):
         log.info("🚀 Archive worker started")
@@ -377,7 +291,7 @@ class ArchiveWorker:
                     self.shutdown_event.wait(), timeout=WORKER_INTERVAL_SECONDS
                 )
             except asyncio.TimeoutError:
-                pass  # Normal timeout, continue loop
+                pass
         log.info("Graceful shutdown complete")
 
 

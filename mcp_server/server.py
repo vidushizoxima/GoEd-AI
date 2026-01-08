@@ -5,7 +5,6 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any, List, Dict, Optional
 from email.mime.text import MIMEText
-import aiosmtplib
 import httpx
 from dotenv import load_dotenv
 from fastmcp import FastMCP
@@ -344,6 +343,8 @@ async def send_email(to_email: str, subject: str, html_body: str) -> str:
         msg['From'] = f"{FROM_NAME} <{FROM_EMAIL}>"
         msg['To'] = to_email
 
+        # Lazy import for faster startup
+        import aiosmtplib
         await aiosmtplib.send(
             msg,
             hostname=SMTP_HOST,

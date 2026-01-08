@@ -1,13 +1,13 @@
 import os
 import asyncio
 import logging
-from typing import List, Optional, AsyncGenerator
+from typing import List, Optional, AsyncGenerator, Any
 import asyncpg
 from contextlib import asynccontextmanager
-from dotenv import load_dotenv
-from langchain_openai import AzureOpenAIEmbeddings
 
-load_dotenv()
+# Note: load_dotenv() is called in server.py, no need to duplicate here
+# Note: langchain_openai is imported lazily in EmbeddingsClient.client for faster startup
+
 logger = logging.getLogger(__name__)
 
 # ============================================================
@@ -15,12 +15,15 @@ logger = logging.getLogger(__name__)
 # ============================================================
 class EmbeddingsClient:
     def __init__(self):
-        self._client: Optional[AzureOpenAIEmbeddings] = None
+        self._client: Optional[Any] = None
 
     @property
-    def client(self) -> AzureOpenAIEmbeddings:
-        """Lazy load the client on first access."""
+    def client(self):
+        """Lazy load the client on first access (defers heavy langchain import)."""
         if self._client is None:
+            # Lazy import: langchain_openai is heavy (~3-5s), defer until first use
+            from langchain_openai import AzureOpenAIEmbeddings
+            
             self._client = AzureOpenAIEmbeddings(
                 api_key=os.getenv("AZURE_OPENAI_API_KEY"),
                 azure_endpoint=os.getenv("AZURE_OPENAI_API_INSTANCE_NAME"),
@@ -30,7 +33,7 @@ class EmbeddingsClient:
                 max_retries=2,
                 request_timeout=30,
             )
-            logger.info("✓ Embeddings client initialized")
+            logger.info("✓ Embeddings client initialized (langchain loaded)")
         return self._client
 
     async def embed_query(self, query: str) -> List[float]:
