@@ -48,7 +48,7 @@ class SessionManager {
 
                 if (daysSinceActivity > this.expiryDays) {
                     // Expired - clear and create new
-                    console.log('Session expired, creating new session');
+                    window.DebugLogger.log('Session expired, creating new session');
                     localStorage.removeItem(this.storageKey);
                     return this._createNewSession();
                 }
@@ -69,12 +69,12 @@ class SessionManager {
                 this._saveToStorage(newSession);
 
                 if (isReturning) {
-                    console.log('Returning user detected, lead_id:', data.lead_id);
+                    window.DebugLogger.log('Returning user detected, lead_id:', data.lead_id);
                 }
                 return newSession;
 
             } catch (e) {
-                console.error('Error parsing session data:', e);
+                window.DebugLogger.error('Error parsing session data:', e);
                 return this._createNewSession();
             }
         } else {
@@ -102,7 +102,7 @@ class SessionManager {
         // Cache and save
         this._cachedSession = newSession;
         this._saveToStorage(newSession);
-        console.log('New session created:', newSession.session_id);
+        window.DebugLogger.log('New session created:', newSession.session_id);
         return newSession;
     }
 
@@ -138,7 +138,7 @@ class SessionManager {
         this._cachedSession.name = name || this._cachedSession.name;
 
         this.saveSession(this._cachedSession);
-        console.log('Lead info updated:', { leadId, phone, email, name });
+        window.DebugLogger.log('Lead info updated:', { leadId, phone, email, name });
     }
 
     /**
@@ -159,7 +159,7 @@ class SessionManager {
     clearSession() {
         this._cachedSession = null;  // Clear cache
         localStorage.removeItem(this.storageKey);
-        console.log('Session cleared');
+        window.DebugLogger.log('Session cleared');
     }
 
     /**

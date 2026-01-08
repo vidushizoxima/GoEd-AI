@@ -17,6 +17,16 @@ class APIClient {
      * @param {function} onComplete - Callback when stream completes
      * @param {function} onError - Callback for errors
      */
+
+    async checkSessionStatus(sessionId) {
+        try {
+            const response = await fetch(`${this.baseUrl}/session/${sessionId}/status`);
+            return await response.json();
+        } catch (error) {
+            window.DebugLogger.error('Status check failed:', error);
+            return { expired: false };
+        }
+    }
     async sendMessage(query, sessionId, callbacks) {
         const { onToken, onToolResult, onComplete, onError } = callbacks;
 
@@ -45,7 +55,7 @@ class APIClient {
                 const { done, value } = await reader.read();
 
                 if (done) {
-                    console.log('Stream complete');
+                    window.DebugLogger.log('Stream complete');
                     if (onComplete) onComplete();
                     break;
                 }
@@ -72,13 +82,13 @@ class APIClient {
                             if (onComplete) onComplete();
                         }
                     } catch (e) {
-                        console.error('Error parsing JSON line:', line, e);
+                        window.DebugLogger.error('Error parsing JSON line:', { line, error: e });
                     }
                 }
             }
 
         } catch (error) {
-            console.error('Error sending message:', error);
+            window.DebugLogger.error('Error sending message:', error);
             if (onError) onError(error);
         }
     }
@@ -102,10 +112,10 @@ class APIClient {
             });
 
             const data = await response.json();
-            console.log('Session initialized:', data);
+            window.DebugLogger.log('Session initialized:', data);
             return data;
         } catch (error) {
-            console.error('Error initializing session:', error);
+            window.DebugLogger.error('Error initializing session:', error);
             // Non-critical error, continue anyway
             return null;
         }

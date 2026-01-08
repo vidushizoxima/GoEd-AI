@@ -49,6 +49,10 @@ app.add_middleware(
 
 # ==================== REQUEST MODELS ====================
 
+class SessionInitRequest(BaseModel):
+    session_id: str
+    lead_id: str
+
 class ChatRequest(BaseModel):
     """Chat request model."""
     query: str
@@ -56,6 +60,67 @@ class ChatRequest(BaseModel):
 
 
 # ==================== CORE ENDPOINTS ====================
+# 2. Add this route under the Core Endpoints section
+@app.post("/session/init")
+async def init_session(request: SessionInitRequest):
+    """
+    Handles linking a returning user's lead_id to a new Redis session.
+    """
+    try:
+        manager = RedisMessageManager(request.session_id)
+        # Store the lead_id in Redis for this new session
+        manager.redis.set(f"lead_id:{request.session_id}", request.lead_id)
+        
+        # Set initial activity so the worker doesn't archive it immediately
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).isoformat()
+        manager.redis.set(f"last_activity:{request.session_id}", now)
+        
+        logger.info(f"🔗 Linked Lead {request.lead_id} to Session {request.session_id}")
+        return {"status": "success", "message": "Session initialized with lead_id"}
+    except Exception as e:
+        logger.error(f"Failed to init session: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/session/{session_id}/status")
+async def get_session_status(session_id: str):
+    """
+    Check if a session is still active in Redis.
+    
+    Returns expired=true ONLY if the session previously existed but was cleared.
+    New sessions (never initialized) return expired=false.
+    """
+    try:
+        manager = RedisMessageManager(session_id)
+        
+        # Check if activity tracking exists
+        has_activity = manager.redis.exists(f"last_activity:{session_id}")
+        
+        # Check if there are ANY messages
+        message_count = manager.redis.llen(f"messages:{session_id}")
+        
+        # Check if lead_id was ever set (indicates session was initialized)
+        has_lead_id = manager.redis.exists(f"lead_id:{session_id}")
+        
+        # Session is expired ONLY if:
+        # 1. It was previously initialized (had messages OR lead_id)
+        # 2. But now has no activity and no messages (cleared by timeout)
+        was_initialized = message_count > 0 or has_lead_id
+        is_cleared = not has_activity and message_count == 0
+        
+        expired = was_initialized and is_cleared
+        
+        logger.info(f"Session {session_id}: has_activity={has_activity}, "
+                   f"message_count={message_count}, has_lead_id={has_lead_id}, "
+                   f"was_initialized={was_initialized}, expired={expired}")
+        
+        return {
+            "session_id": session_id, 
+            "expired": expired
+        }
+    except Exception as e:
+        logger.error(f"Error checking session status: {e}")
+        return {"session_id": session_id, "expired": False}
 
 @app.post("/chat")
 async def chat(request: ChatRequest):
