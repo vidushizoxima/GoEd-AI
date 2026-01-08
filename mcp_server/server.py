@@ -380,7 +380,7 @@ async def create_lead(
 ) -> Dict[str, Any]:
     """
     Creates a lead in Dataverse once agent has collected relevant information. You need basic details like phone and name to be there.
-    Do not forget to call this tool after getting information.
+    Do not forget to call this tool after getting information. 
     """
     logger.info(f"Creating lead with phone: {phone}")
 
@@ -400,18 +400,18 @@ async def create_lead(
         "zx_pincode": pincode
     }
 
-    if dob: payload["zx_dateofbirth"] = dob
-    if gender is not None: payload["zx_gender"] = int(gender)
-    if leadsource is not None: payload["zx_leadsource"] = int(leadsource)
-    if leadtype is not None: payload["zx_leadtype"] = int(leadtype)
-    if leadstatus is not None: payload["zx_leadstatus"] = int(leadstatus)
-    if priority is not None: payload["zx_priority"] = int(priority)
-    if highestqualification is not None: payload["zx_highestqualification"] = int(highestqualification)
+    # if dob: payload["zx_dateofbirth"] = dob
+    # if gender is not None: payload["zx_gender"] = int(gender)
+    # if leadsource is not None: payload["zx_leadsource"] = int(leadsource)
+    # if leadtype is not None: payload["zx_leadtype"] = int(leadtype)
+    # if leadstatus is not None: payload["zx_leadstatus"] = int(leadstatus)
+    # if priority is not None: payload["zx_priority"] = int(priority)
+    # if highestqualification is not None: payload["zx_highestqualification"] = int(highestqualification)
     
-    if interested_course_id:
-        payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
-    if interested_branch_id:
-        payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
+    # if interested_course_id:
+    #     payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
+    # if interested_branch_id:
+    #     payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
 
    
     payload = {k: v for k, v in payload.items() if v is not None}
