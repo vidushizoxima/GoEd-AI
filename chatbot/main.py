@@ -21,15 +21,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """Manage app startup/shutdown."""
     logger.info("🚀 Starting FastAPI application...")
-    
-    # Optionally: Pre-warm agent singleton on startup
-    # from agent import get_or_create_agent
-    # await get_or_create_agent()
-    # logger.info("✅ Agent singleton pre-warmed")
-    
     yield
-    
-    # Close Redis connection on shutdown
     RedisConnectionPool.close()
     logger.info("🛑 Application shutdown complete")
 
@@ -60,7 +52,7 @@ class ChatRequest(BaseModel):
 
 
 # ==================== CORE ENDPOINTS ====================
-# 2. Add this route under the Core Endpoints section
+
 @app.post("/session/init")
 async def init_session(request: SessionInitRequest):
     """
@@ -82,37 +74,28 @@ async def init_session(request: SessionInitRequest):
         logger.error(f"Failed to init session: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+
 @app.get("/session/{session_id}/status")
 async def get_session_status(session_id: str):
     """
     Check if a session is still active in Redis.
-    
-    Returns expired=true ONLY if the session previously existed but was cleared.
-    New sessions (never initialized) return expired=false.
+    A session is considered expired if NO data exists for it.
     """
     try:
         manager = RedisMessageManager(session_id)
         
-        # Check if activity tracking exists
+        # Check if activity tracking exists (this is the key indicator)
         has_activity = manager.redis.exists(f"last_activity:{session_id}")
         
         # Check if there are ANY messages
         message_count = manager.redis.llen(f"messages:{session_id}")
         
-        # Check if lead_id was ever set (indicates session was initialized)
-        has_lead_id = manager.redis.exists(f"lead_id:{session_id}")
-        
-        # Session is expired ONLY if:
-        # 1. It was previously initialized (had messages OR lead_id)
-        # 2. But now has no activity and no messages (cleared by timeout)
-        was_initialized = message_count > 0 or has_lead_id
-        is_cleared = not has_activity and message_count == 0
-        
-        expired = was_initialized and is_cleared
+        # Session is expired if both activity and messages are gone
+        # (meaning archive worker cleaned it up)
+        expired = not has_activity and message_count == 0
         
         logger.info(f"Session {session_id}: has_activity={has_activity}, "
-                   f"message_count={message_count}, has_lead_id={has_lead_id}, "
-                   f"was_initialized={was_initialized}, expired={expired}")
+                   f"message_count={message_count}, expired={expired}")
         
         return {
             "session_id": session_id, 
@@ -122,23 +105,12 @@ async def get_session_status(session_id: str):
         logger.error(f"Error checking session status: {e}")
         return {"session_id": session_id, "expired": False}
 
+
 @app.post("/chat")
 async def chat(request: ChatRequest):
     """
     Stream agent response with Redis session storage.
-    
-    Key Points:
-    -------------
-     Agent created ONCE (singleton) - not per request
-     Context injected dynamically as system message
-     No need to fetch prompt per request (cached in agent)
-     Uses astream() for non-blocking streaming
-     Stores user and assistant messages with exact token counts
-     Triggers summary after every 5 USER messages
-     Summary includes last 5 user messages + previous context
-     State automatically persisted by Redis
     """
-
     if not request.query.strip():
         raise HTTPException(status_code=400, detail="Query cannot be empty")
 
@@ -148,17 +120,10 @@ async def chat(request: ChatRequest):
     async def event_generator() -> AsyncGenerator:
         """Generate streaming events from agent."""
         try:
-            # Process query with singleton agent + dynamic context
             async for chunk in process_query(request.query, request.session_id):
                 yield f"{json.dumps(chunk)}\n"
-
         except Exception as e:
-            # Log error server-side
-            logger.error(
-                f"Streaming error for session {request.session_id}: {e}", 
-                exc_info=True
-            )
-            # Send error to client
+            logger.error(f"Streaming error for session {request.session_id}: {e}", exc_info=True)
             yield f"{json.dumps({'type': 'error', 'error': str(e)})}\n"
 
     return StreamingResponse(
@@ -186,8 +151,6 @@ async def get_transcript(session_id: str):
     try:
         manager = RedisMessageManager(session_id)
         transcript = manager.get_full_transcript()
-        
-
         summary = manager.redis.get(f"summary:{session_id}")
 
         return {
@@ -218,11 +181,7 @@ async def get_transcript_formatted(session_id: str):
 
 @app.get("/session/{session_id}/stats")
 async def get_session_stats(session_id: str):
-    """
-    Get session statistics including message counts and token usage.
-    
-    OPTIMIZED: Uses pipeline internally for faster Redis reads
-    """
+    """Get session statistics including message counts and token usage."""
     try:
         manager = RedisMessageManager(session_id)
         stats = manager.get_session_stats()
@@ -240,11 +199,7 @@ async def get_session_stats(session_id: str):
 
 @app.delete("/session/{session_id}")
 async def clear_session(session_id: str):
-    """
-    Clear all session data.
-    
-    OPTIMIZED: Uses pipeline for batch deletion
-    """
+    """Clear all session data."""
     try:
         manager = RedisMessageManager(session_id)
         manager.clear_session()

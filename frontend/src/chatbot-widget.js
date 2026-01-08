@@ -22,13 +22,13 @@
          */
         init(userConfig = {}) {
             if (this.initialized) {
-                window.DebugLogger.warn('Chatbot already initialized');
+                console.warn('Chatbot already initialized');
                 return;
             }
 
             // Merge user config with defaults
             this.config = { ...window.ChatbotConfig, ...userConfig };
-            this.config.expiryDays = this.config.sessionExpiryDays; // For SessionManager
+            this.config.expiryDays = this.config.sessionExpiryDays;
 
             // Initialize components
             this.sessionManager = new window.SessionManager(this.config);
@@ -51,7 +51,7 @@
             this.uiManager.showGreeting();
 
             this.initialized = true;
-            window.DebugLogger.log('Chatbot widget initialized successfully');
+            console.log('Chatbot widget initialized successfully');
         }
 
         /**
@@ -62,7 +62,7 @@
 
             // If returning user with lead_id, initialize backend session
             if (session.isReturning && session.lead_id) {
-                window.DebugLogger.log('Returning user detected, initializing session with lead_id');
+                console.log('Returning user detected, initializing session with lead_id');
                 await this.apiClient.initSession(session.session_id, session.lead_id);
             }
         }
@@ -79,29 +79,29 @@
 
                 // Check backend status
                 const status = await this.apiClient.checkSessionStatus(sessionId);
-
+                
                 // If session expired on backend
                 if (status && status.expired === true) {
-                    window.DebugLogger.warn("⏰ Session expired due to inactivity");
-
+                    console.warn("⏰ Session expired due to inactivity");
+                    
                     // Clear old messages from UI
                     this.uiManager.clearMessages();
-
+                    
                     // Show expiry message
                     this.uiManager.showExpiryMessage();
-
+                    
                     // Clear local session data
                     const oldLeadId = this.sessionManager.getLeadId();
                     this.sessionManager._cachedSession = null;
-
+                    
                     // Create new session
                     const newSession = this.sessionManager.getOrCreateSession();
-                    window.DebugLogger.log(`🔄 New session created: ${newSession.session_id}`);
-
+                    console.log(`🔄 New session created: ${newSession.session_id}`);
+                    
                     // Re-initialize on backend with old lead_id if exists
                     if (oldLeadId) {
                         await this.apiClient.initSession(newSession.session_id, oldLeadId);
-                        window.DebugLogger.log(`🔗 Linked old lead_id ${oldLeadId} to new session`);
+                        console.log(`🔗 Linked old lead_id ${oldLeadId} to new session`);
                     }
                 }
             }, 60000); // Check every 60 seconds
@@ -151,9 +151,38 @@
                 return;
             }
 
-            // Get session ID and send message
-            // Session expiry is handled by polling, not per-message checks
+            // Check session status BEFORE sending message
             const sessionId = this.sessionManager.getSessionId();
+            console.log(`🔍 Checking session ${sessionId} status...`);
+            const status = await this.apiClient.checkSessionStatus(sessionId);
+            console.log(`📊 Session status:`, status);
+            
+            if (status && status.expired === true) {
+                console.warn("⏰ Session expired - creating new session before sending message");
+                
+                // Clear old messages
+                this.uiManager.clearMessages();
+                
+                // Show expiry message
+                this.uiManager.showExpiryMessage();
+                
+                // Create new session
+                const oldLeadId = this.sessionManager.getLeadId();
+                this.sessionManager._cachedSession = null;
+                const newSession = this.sessionManager.getOrCreateSession();
+                
+                // Re-link lead_id
+                if (oldLeadId) {
+                    await this.apiClient.initSession(newSession.session_id, oldLeadId);
+                }
+                
+                // Now continue with the message using new session
+                const newSessionId = this.sessionManager.getSessionId();
+                this._sendMessageToBackend(message, newSessionId);
+                return;
+            }
+
+            // Session is valid, send normally
             this._sendMessageToBackend(message, sessionId);
         }
 
@@ -187,7 +216,7 @@
                 },
 
                 onToolResult: (toolName, content) => {
-                    window.DebugLogger.log(`Tool ${toolName} executed:`, content);
+                    console.log(`Tool ${toolName} executed:`, content);
 
                     // Check if lead was captured
                     if (toolName === 'check_lead' || toolName === 'create_lead') {
@@ -196,7 +225,7 @@
                 },
 
                 onComplete: () => {
-                    window.DebugLogger.log('Message stream complete');
+                    console.log('Message stream complete');
                     this.uiManager.hideTypingIndicator();
                     this.uiManager.finishAIMessage();
                     this.uiManager.enableInput();
@@ -204,7 +233,7 @@
                 },
 
                 onError: (error) => {
-                    window.DebugLogger.error('Error sending message:', error);
+                    console.error('Error sending message:', error);
                     this.uiManager.hideTypingIndicator();
                     this.uiManager.showError('Failed to send message. Please try again.');
                     this.uiManager.enableInput();
@@ -243,7 +272,7 @@
 
                 // Check if lead was successfully captured
                 if (data.status === 'success' && data.lead_id) {
-                    window.DebugLogger.log('Lead captured:', data.lead_id);
+                    console.log('Lead captured:', data.lead_id);
 
                     // Update session with lead info
                     this.sessionManager.updateLeadInfo(
@@ -256,7 +285,7 @@
             } catch (e) {
                 // Only log unexpected errors
                 if (!String(toolContent).includes('"status":"not_found"')) {
-                    window.DebugLogger.error('Error parsing lead capture data:', { error: e, content: toolContent });
+                    console.error('Error parsing lead capture data:', e, toolContent);
                 }
             }
         }
@@ -266,7 +295,7 @@
          */
         sendMessage(message) {
             if (!this.initialized) {
-                window.DebugLogger.error('Widget not initialized');
+                console.error('Widget not initialized');
                 return;
             }
 
@@ -279,7 +308,7 @@
          */
         open() {
             if (!this.initialized) {
-                window.DebugLogger.error('Widget not initialized');
+                console.error('Widget not initialized');
                 return;
             }
             this.uiManager.open();
@@ -290,7 +319,7 @@
          */
         close() {
             if (!this.initialized) {
-                window.DebugLogger.error('Widget not initialized');
+                console.error('Widget not initialized');
                 return;
             }
             this.uiManager.close();
@@ -301,11 +330,11 @@
          */
         clearSession() {
             if (!this.initialized) {
-                window.DebugLogger.error('Widget not initialized');
+                console.error('Widget not initialized');
                 return;
             }
             this.sessionManager.clearSession();
-            window.DebugLogger.log('Session cleared. Refresh page to start new session.');
+            console.log('Session cleared. Refresh page to start new session.');
         }
 
         /**
@@ -313,7 +342,7 @@
          */
         getSessionInfo() {
             if (!this.initialized) {
-                window.DebugLogger.error('Widget not initialized');
+                console.error('Widget not initialized');
                 return null;
             }
 
