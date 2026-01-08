@@ -1,104 +1,29 @@
 import os
-import json
 import time
 import logging
 from contextlib import asynccontextmanager
-from typing import Any, List, Dict, Optional
+from typing import Any, Dict, Optional
 from email.mime.text import MIMEText
-import httpx
 from dotenv import load_dotenv
 from fastmcp import FastMCP
 
-from client import embeddings, postgres, redis_client
+from client import embeddings, postgres, redis_client, dataverse
 
 # Configure logger
-logging.basicConfig(level=logging.INFO,
-                    format='%(asctime)s - %(levelname)s - %(message)s')
+logging.basicConfig(level=logging.INFO,format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
 load_dotenv()
 
 # ============================================================
-# CONFIGURATION
+# SMTP CONFIGURATION
 # ============================================================
-TENANT_ID = os.getenv("AZURE_TENANT_ID")
-CLIENT_ID = os.getenv("AZURE_CLIENT_ID")
-CLIENT_SECRET = os.getenv("AZURE_CLIENT_SECRET")
-SCOPE = os.getenv("AZURE_SCOPE")
-TOKEN_FILE = os.getenv("TOKEN_FILE", "azure_token.json")
-TOKEN_EXPIRY = int(os.getenv("TOKEN_EXPIRY"))
-BASE_URL = os.getenv("DATAVERSE_BASE_URL")
-
 SMTP_HOST = os.getenv("SMTP_HOST")
 SMTP_PORT = int(os.getenv("SMTP_PORT"))
 SMTP_USER = os.getenv("SMTP_USER")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 FROM_EMAIL = os.getenv("FROM_EMAIL")
 FROM_NAME = os.getenv("FROM_NAME")
-
-
-# ============================================================
-# TOKEN MANAGEMENT
-# ============================================================
-async def get_token_from_azure():
-    """Fetch a new access token from Azure AD"""
-    logger.info("Fetching new token from Azure AD...")
-    url = f"https://login.microsoftonline.com/{TENANT_ID}/oauth2/v2.0/token"
-    headers = {"Content-Type": "application/x-www-form-urlencoded"}
-    data = {
-        "client_id": CLIENT_ID,
-        "client_secret": CLIENT_SECRET,
-        "scope": SCOPE,
-        "grant_type": "client_credentials",
-    }
-
-    async with httpx.AsyncClient() as client:
-        response = await client.post(url, headers=headers, data=data)
-        response.raise_for_status()
-        token_data = response.json()
-        logger.info("Successfully fetched new token from Azure")
-        return token_data["access_token"]
-
-
-async def save_token(token: str):
-    """Save token to JSON file with timestamp"""
-    token_data = {
-        "token": token,
-        "time": time.time(),
-        "expires_at": time.time() + TOKEN_EXPIRY
-    }
-    with open(TOKEN_FILE, "w") as f:
-        json.dump(token_data, f, indent=2)
-    logger.info(f"Token saved to {TOKEN_FILE}")
-
-
-async def load_token():
-    """Load token from file if it exists and is still valid"""
-    if not os.path.exists(TOKEN_FILE):
-        return None
-
-    try:
-        with open(TOKEN_FILE, "r") as f:
-            data = json.load(f)
-
-        if time.time() - data["time"] < TOKEN_EXPIRY:
-            return data["token"]
-        else:
-            return None
-    except (json.JSONDecodeError, KeyError) as e:
-        logger.error(f"Error loading token file: {e}")
-        return None
-
-
-async def get_token():
-    """Get valid token - from cache or fetch new one"""
-    token = await load_token()
-    if token:
-        return token
-
-    token = await get_token_from_azure()
-    await save_token(token)
-    return token
 
 
 # ============================================================
@@ -175,18 +100,6 @@ async def get_knowledge_base(query: str, limit: int = 5) -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
-@mcp.tool()
-async def query_postgres(query: str) -> List[Dict[str, Any]] | str:
-    """Executes a SQL query against the configured PostgreSQL database."""
-    try:
-        logger.info(f"Executing query: {query}")
-        async with postgres.acquire() as conn:
-            results = await conn.fetch(query)
-        return [dict(record) for record in results]
-    except Exception as e:
-        logger.error(f"Database error: {e}")
-        return f"Error executing query: {str(e)}"
-
 
 @mcp.prompt()
 async def get_prompt(prompt_id: str) -> str:
@@ -219,50 +132,6 @@ async def get_prompt(prompt_id: str) -> str:
         return f"Error: {str(e)}"
 
 
-# ============================================================
-# AZURE / EMAIL / DATAVERSE TOOLS
-# ============================================================
-
-@mcp.tool()
-async def refresh_azure_token() -> Dict[str, Any]:
-    """Fetches a new authentication token from Azure AD."""
-    try:
-        token = await get_token_from_azure()
-        await save_token(token)
-        return {
-            "status": "success",
-            "message": "Token refreshed successfully",
-            "token_file": TOKEN_FILE,
-            "expires_in_seconds": TOKEN_EXPIRY,
-            "expires_at": time.time() + TOKEN_EXPIRY
-        }
-    except Exception as e:
-        logger.error(f"Error refreshing token: {e}")
-        return {"status": "error", "message": str(e)}
-
-
-@mcp.tool()
-async def get_token_status() -> Dict[str, Any]:
-    """Checks the status of the currently cached Azure AD token."""
-    if not os.path.exists(TOKEN_FILE):
-        return {"status": "no_token", "message": "No token file found."}
-
-    try:
-        with open(TOKEN_FILE, "r") as f:
-            data = json.load(f)
-
-        time_remaining = TOKEN_EXPIRY - (time.time() - data["time"])
-        is_valid = time_remaining > 0
-
-        return {
-            "status": "valid" if is_valid else "expired",
-            "token_file": TOKEN_FILE,
-            "expires_at": data.get("expires_at", data["time"] + TOKEN_EXPIRY),
-            "time_remaining_seconds": max(0, time_remaining),
-            "needs_refresh": not is_valid
-        }
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
 
 
 @mcp.tool()
@@ -277,7 +146,7 @@ async def check_lead(
     logger.info(f"Checking lead for phone: {phone_number}, email: {email_id}")
 
     try:
-        # 1. Build the OData Filter dynamically
+        # Build the OData Filter dynamically
         filters = []
         if phone_number:
             filters.append(f"zx_mobilenumber eq '{phone_number}'")
@@ -288,36 +157,20 @@ async def check_lead(
             return {"status": "error", "message": "No search criteria provided"}
 
         filter_query = " or ".join(filters)
-
-        # 2. Prepare Request
-        url = (
-            f"{BASE_URL}/zx_leads?"
-            f"$filter={filter_query}"
-            f"&$select=zx_emailid,zx_leadid,zx_mobilenumber"
-        )
-
-        access_token = await get_token()
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Accept": "application/json"
-        }
-
-        # 3. Call Dataverse
-        async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.get(url, headers=headers)
-            response.raise_for_status()
-            data = response.json()
-
+        endpoint = f"zx_leads?$filter={filter_query}&$select=zx_emailid,zx_leadid,zx_mobilenumber"
+        
+        # Use dataverse client
+        data = await dataverse.get(endpoint)
         leads = data.get("value", [])
 
         if not leads:
             return {"status": "not_found", "message": "No lead found"}
 
-        # 4. Extract Lead ID for the Orchestrator
+        # Extract Lead ID for the Orchestrator
         lead = leads[0]
         result = {
             "status": "success",
-            "lead_id": lead.get("zx_leadid"),  # Captured variable
+            "lead_id": lead.get("zx_leadid"),
             "email": lead.get("zx_emailid"),
             "phone": lead.get("zx_mobilenumber"),
         }
@@ -418,36 +271,24 @@ async def create_lead(
     payload = {k: v for k, v in payload.items() if v is not None}
 
     try:
-        access_token = await get_token()
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "OData-MaxVersion": "4.0",
-            "OData-Version": "4.0"
-        }
+        status_code, headers, body = await dataverse.post("zx_leads", payload)
 
-        url = f"{BASE_URL}/zx_leads"
-
-        async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.post(url, headers=headers, json=payload)
-
-            if response.status_code not in (201, 204):
-                return {
-                    "status": "error",
-                    "message": f"Dataverse error {response.status_code}",
-                    "details": response.text
-                }
+        if status_code not in (201, 204):
+            return {
+                "status": "error",
+                "message": f"Dataverse error {status_code}",
+                "details": body
+            }
 
         # Extract the new Lead ID from the OData-EntityId header
-        lead_id = response.headers.get("OData-EntityId")
+        lead_id = headers.get("OData-EntityId") or headers.get("odata-entityid")
         if lead_id:
             lead_id = lead_id.split("(")[-1].strip(")")
 
         return {
             "status": "success",
             "message": "Lead created successfully",
-            "lead_id": lead_id,  # Captured variable
+            "lead_id": lead_id,
             "created_at": time.time()
         }
 
@@ -459,53 +300,44 @@ async def create_lead(
 @mcp.tool()
 async def get_courses_with_branches(search_query: str = "") -> Dict[str, Any]:
     """Retrieves Courses and their associated Branches."""
-    COURSE_ENTITY_SET = "zx_courses"
-    BRANCH_ENTITY_SET = "zx_branchs"
     COURSE_NAME_COL = "zx_coursename"
     BRANCH_NAME_COL = "zx_branchname"
     BRANCH_TO_COURSE_FILTER_COL = "_zx_courseid_value"
 
     try:
-        access_token = await get_token()
-        headers = {
-            "Authorization": f"Bearer {access_token}",
-            "Accept": "application/json",
-            "Prefer": "odata.include-annotations=\"*\""
-        }
+        # Build course endpoint
+        filter_part = f"$filter=contains({COURSE_NAME_COL}, '{search_query}')&" if search_query else ""
+        course_endpoint = f"zx_courses?{filter_part}$select=zx_courseid,{COURSE_NAME_COL}"
+        
+        course_data = await dataverse.get(course_endpoint)
+        courses = course_data.get("value", [])
 
-        async with httpx.AsyncClient(timeout=60) as client:
-            filter_query = f"?$filter=contains({COURSE_NAME_COL}, '{search_query}')" if search_query else ""
-            course_url = f"{BASE_URL}/{COURSE_ENTITY_SET}{filter_query}"
-            connector = "&" if "?" in course_url else "?"
-            course_url += f"{connector}$select=zx_courseid,{COURSE_NAME_COL}"
+        if not courses:
+            return {"status": "success", "data": []}
 
-            course_res = await client.get(course_url, headers=headers)
-            courses = course_res.json().get("value", [])
+        final_results = []
+        for course in courses:
+            course_id = course.get("zx_courseid")
+            branch_endpoint = f"zx_branchs?$filter={BRANCH_TO_COURSE_FILTER_COL} eq '{course_id}'&$select=zx_branchid,{BRANCH_NAME_COL}"
+            
+            try:
+                branch_data = await dataverse.get(branch_endpoint)
+                raw_branches = branch_data.get("value", [])
+            except Exception:
+                raw_branches = []
+            
+            branches_list = [
+                {"branch_name": b.get(BRANCH_NAME_COL), "branch_id": b.get("zx_branchid")}
+                for b in raw_branches
+            ]
 
-            if not courses:
-                return {"status": "success", "data": []}
+            final_results.append({
+                "course_name": course.get(COURSE_NAME_COL),
+                "course_id": course_id,
+                "available_branches": branches_list
+            })
 
-            final_results = []
-            for course in courses:
-                course_id = course.get("zx_courseid")
-                branch_url = (
-                    f"{BASE_URL}/{BRANCH_ENTITY_SET}?"
-                    f"$filter={BRANCH_TO_COURSE_FILTER_COL} eq '{course_id}'"
-                    f"&$select=zx_branchid,{BRANCH_NAME_COL}"
-                )
-                branch_res = await client.get(branch_url, headers=headers)
-                raw_branches = branch_res.json().get(
-                    "value", []) if branch_res.status_code == 200 else []
-                branches_list = [{"branch_name": b.get(BRANCH_NAME_COL), "branch_id": b.get(
-                    "zx_branchid")} for b in raw_branches]
-
-                final_results.append({
-                    "course_name": course.get(COURSE_NAME_COL),
-                    "course_id": course_id,
-                    "available_branches": branches_list
-                })
-
-            return {"status": "success", "count": len(final_results), "data": final_results}
+        return {"status": "success", "count": len(final_results), "data": final_results}
 
     except Exception as e:
         return {"status": "error", "message": str(e)}
@@ -538,18 +370,13 @@ async def update_lead(lead_id: str, email: Optional[str] = None, phone: Optional
         return {"status": "success", "message": "No fields to update."}
 
     try:
-        access_token = await get_token()
-        headers = {"Authorization": f"Bearer {access_token}",
-                   "Content-Type": "application/json", "If-Match": "*"}
         clean_id = lead_id.strip("()").strip()
-        url = f"{BASE_URL}/zx_leads({clean_id})"
-
-        async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.patch(url, headers=headers, json=payload)
-            if response.status_code == 204:
-                return {"status": "success", "message": "Lead updated successfully", "lead_id": clean_id, "updated_fields": list(payload.keys())}
-            else:
-                return {"status": "error", "message": f"HTTP {response.status_code}: {response.text}"}
+        status_code, response_text = await dataverse.patch(f"zx_leads({clean_id})", payload)
+        
+        if status_code == 204:
+            return {"status": "success", "message": "Lead updated successfully", "lead_id": clean_id, "updated_fields": list(payload.keys())}
+        else:
+            return {"status": "error", "message": f"HTTP {status_code}: {response_text}"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 

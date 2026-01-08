@@ -5,9 +5,6 @@ from typing import List, Optional, AsyncGenerator, Any
 import asyncpg
 from contextlib import asynccontextmanager
 
-# Note: load_dotenv() is called in server.py, no need to duplicate here
-# Note: langchain_openai is imported lazily in EmbeddingsClient.client for faster startup
-
 logger = logging.getLogger(__name__)
 
 # ============================================================
@@ -127,7 +124,132 @@ class RedisClient:
             logger.info("✓ Redis connection closed")
 
 
+# ============================================================
+# DATAVERSE CLIENT
+# ============================================================
+class DataverseClient:
+    """Dataverse client with file-based token caching."""
+    
+    TOKEN_FILE = "azure_token.json"
+    
+    def __init__(self):
+        self._lock = asyncio.Lock()
+    
+    async def _get_token(self) -> str:
+        """Get valid token - loads from file or fetches new one."""
+        import json
+        import time
+        import httpx
+        
+        # Try to load from file first
+        if os.path.exists(self.TOKEN_FILE):
+            try:
+                with open(self.TOKEN_FILE, "r") as f:
+                    data = json.load(f)
+                # Check if still valid (with 60s buffer)
+                if time.time() < (data["expires_at"] - 60):
+                    return data["token"]
+            except (json.JSONDecodeError, KeyError):
+                pass  # Token file invalid, fetch new
+        
+        # Fetch new token
+        async with self._lock:
+            # Double-check after acquiring lock
+            if os.path.exists(self.TOKEN_FILE):
+                try:
+                    with open(self.TOKEN_FILE, "r") as f:
+                        data = json.load(f)
+                    if time.time() < (data["expires_at"] - 60):
+                        return data["token"]
+                except (json.JSONDecodeError, KeyError):
+                    pass
+            
+            tenant_id = os.getenv("AZURE_TENANT_ID")
+            url = f"https://login.microsoftonline.com/{tenant_id}/oauth2/v2.0/token"
+            
+            async with httpx.AsyncClient() as client:
+                response = await client.post(url, data={
+                    "client_id": os.getenv("AZURE_CLIENT_ID"),
+                    "client_secret": os.getenv("AZURE_CLIENT_SECRET"),
+                    "scope": os.getenv("AZURE_SCOPE"),
+                    "grant_type": "client_credentials",
+                }, headers={"Content-Type": "application/x-www-form-urlencoded"})
+                response.raise_for_status()
+                token_data = response.json()
+            
+            # Save to file
+            expires_at = time.time() + token_data.get("expires_in", 3600)
+            with open(self.TOKEN_FILE, "w") as f:
+                json.dump({
+                    "token": token_data["access_token"],
+                    "expires_at": expires_at,
+                    "fetched_at": time.time()
+                }, f, indent=2)
+            
+            logger.info("✓ Azure AD token refreshed and saved")
+            return token_data["access_token"]
+    
+    async def get(self, endpoint: str) -> dict:
+        """GET request to Dataverse."""
+        import httpx
+        
+        token = await self._get_token()
+        base_url = os.getenv("DATAVERSE_BASE_URL")
+        
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.get(
+                f"{base_url}/{endpoint}",
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/json"}
+            )
+            response.raise_for_status()
+            return response.json()
+    
+    async def post(self, endpoint: str, payload: dict) -> tuple[int, dict, dict]:
+        """POST request to Dataverse. Returns (status_code, headers, body)."""
+        import httpx
+        
+        token = await self._get_token()
+        base_url = os.getenv("DATAVERSE_BASE_URL")
+        
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.post(
+                f"{base_url}/{endpoint}",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "OData-MaxVersion": "4.0",
+                    "OData-Version": "4.0"
+                },
+                json=payload
+            )
+            try:
+                body = response.json()
+            except Exception:
+                body = {"raw": response.text}
+            return response.status_code, dict(response.headers), body
+    
+    async def patch(self, endpoint: str, payload: dict) -> tuple[int, str]:
+        """PATCH request to Dataverse. Returns (status_code, response_text)."""
+        import httpx
+        
+        token = await self._get_token()
+        base_url = os.getenv("DATAVERSE_BASE_URL")
+        
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.patch(
+                f"{base_url}/{endpoint}",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "If-Match": "*"
+                },
+                json=payload
+            )
+            return response.status_code, response.text
+
+
 # Global instances
 embeddings = EmbeddingsClient()
 postgres = PostgresClient()
 redis_client = RedisClient()
+dataverse = DataverseClient()
