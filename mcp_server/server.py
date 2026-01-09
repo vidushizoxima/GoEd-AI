@@ -382,6 +382,67 @@ async def update_lead(lead_id: str, email: Optional[str] = None, phone: Optional
 
 
 @mcp.tool()
+async def get_previous_chat_context(lead_id: str, limit: int = 5) -> Dict[str, Any]:
+    """
+    Retrieves previous chat context (engagement history) for a given lead from Dataverse.
+    Returns the chat summary and subject from engagement history records associated with the lead.
+    
+    Args:
+        lead_id: The Dataverse Lead ID (GUID) to retrieve chat context for.
+        limit: Maximum number of records to return (default 5, max 10).
+    
+    Returns:
+        Dict containing chat history records with subject and summary.
+    """
+    if not lead_id or not lead_id.strip():
+        return {"status": "error", "message": "lead_id is required"}
+    
+    # Clamp limit between 1 and 10
+    limit = max(1, min(limit, 10))
+    
+    logger.info(f"Retrieving previous chat context for lead: {lead_id} (limit: {limit})")
+    
+    try:
+        clean_id = lead_id.strip()
+        endpoint = f"zx_engagementhistories?$select=zx_chatsummary,zx_subject&$filter=_zx_lead_value eq {clean_id}&$top={limit}"
+        
+        data = await dataverse.get(endpoint)
+        records = data.get("value", [])
+        
+        if not records:
+            logger.info(f"No engagement history found for lead: {lead_id}")
+            return {
+                "status": "success",
+                "message": "No previous chat context found",
+                "lead_id": lead_id,
+                "count": 0,
+                "history": []
+            }
+        
+        # Extract relevant fields
+        history = [
+            {
+                "id": record.get("zx_engagementhistoryid"),
+                "subject": record.get("zx_subject"),
+                "chat_summary": record.get("zx_chatsummary")
+            }
+            for record in records
+        ]
+        
+        logger.info(f"✓ Found {len(history)} engagement history records for lead: {lead_id}")
+        return {
+            "status": "success",
+            "lead_id": lead_id,
+            "count": len(history),
+            "history": history
+        }
+    
+    except Exception as e:
+        logger.error(f"✗ Error retrieving chat context: {e}")
+        return {"status": "error", "message": str(e)}
+
+
+@mcp.tool()
 async def clear_redis(clear_all: bool, session_id: str = None) -> Dict[str, Any]:
     """
     Clear Redis cache data.
