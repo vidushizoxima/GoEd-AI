@@ -64,6 +64,8 @@
             if (session.isReturning && session.lead_id) {
                 console.log('Returning user detected, initializing session with lead_id');
                 await this.apiClient.initSession(session.session_id, session.lead_id);
+                // Reset message count for returning users with lead_id
+                this.sessionManager.resetMessageCount();
             }
         }
 
@@ -190,6 +192,21 @@
          * Actually send the message to backend
          */
         async _sendMessageToBackend(message, sessionId) {
+            // Increment message count
+            const messageCount = this.sessionManager.incrementMessageCount();
+            
+            // Check if contact details provided in THIS session
+            const session = this.sessionManager.getOrCreateSession();
+            const hasProvidedContactInCurrentSession = session.contactProvidedInSession || false;
+            
+            const WARNING_THRESHOLD = 4; // Show warning after 4 messages
+            
+            // Show warning if user hasn't provided contact details in current session
+            if (messageCount === WARNING_THRESHOLD && !hasProvidedContactInCurrentSession) {
+                // Show warning before sending the message
+                this.uiManager.showContactWarning();
+            }
+            
             // Add user message to UI
             this.uiManager.addUserMessage(message);
             this.uiManager.clearInput();
@@ -274,13 +291,16 @@
                 if (data.status === 'success' && data.lead_id) {
                     console.log('Lead captured:', data.lead_id);
 
-                    // Update session with lead info
+                    // Update session with lead info (this also resets message count)
                     this.sessionManager.updateLeadInfo(
                         data.lead_id,
                         data.phone || null,
                         data.email || null,
                         data.name || null
                     );
+                    
+                    // Mark that contact was provided in this session
+                    this.sessionManager.markContactProvided();
                 }
             } catch (e) {
                 // Only log unexpected errors
@@ -349,7 +369,8 @@
             return {
                 session_id: this.sessionManager.getSessionId(),
                 lead_id: this.sessionManager.getLeadId(),
-                is_returning: this.sessionManager.isReturningUser()
+                is_returning: this.sessionManager.isReturningUser(),
+                message_count: this.sessionManager.getMessageCount()
             };
         }
     }

@@ -61,7 +61,8 @@ class SessionManager {
                     ...data,
                     session_id: this.generateSessionId(), // New session per page load
                     last_activity: now.toISOString(),
-                    isReturning: isReturning
+                    isReturning: isReturning,
+                    contactProvidedInSession: false
                 };
 
                 // Cache and save
@@ -83,6 +84,7 @@ class SessionManager {
         }
     }
 
+
     /**
      * Create a new session for first-time user
      */
@@ -96,7 +98,10 @@ class SessionManager {
             name: null,
             created_at: now,
             last_activity: now,
-            isReturning: false
+            isReturning: false,
+            messageCount: 0,
+            contactProvidedInSession: false
+
         };
 
         // Cache and save
@@ -105,6 +110,56 @@ class SessionManager {
         window.DebugLogger.log('New session created:', newSession.session_id);
         return newSession;
     }
+
+    
+    //track user messages
+/**
+ * Increment user message count
+ */
+incrementMessageCount() {
+    if (!this._cachedSession) {
+        this.getOrCreateSession();
+    }
+    
+    if (!this._cachedSession.messageCount) {
+        this._cachedSession.messageCount = 0;
+    }
+    
+    this._cachedSession.messageCount++;
+    this._saveToStorage(this._cachedSession);
+    
+    return this._cachedSession.messageCount;
+}
+
+/**
+ * Get current message count
+ */
+getMessageCount() {
+    const session = this.getOrCreateSession();
+    return session.messageCount || 0;
+}
+
+/**
+ * Reset message count (call this when lead is captured)
+ */
+resetMessageCount() {
+    if (this._cachedSession) {
+        this._cachedSession.messageCount = 0;
+        this._saveToStorage(this._cachedSession);
+    }
+}
+
+/**
+ * Mark that contact details were provided in this session
+ */
+markContactProvided() {
+    if (this._cachedSession) {
+        this._cachedSession.contactProvidedInSession = true;
+        this._saveToStorage(this._cachedSession);
+        window.DebugLogger.log('Contact provided flag set for current session');
+    }
+}
+
 
     /**
      * Internal: Save session to localStorage without triggering cache invalidation
@@ -136,7 +191,8 @@ class SessionManager {
         this._cachedSession.phone = phone || this._cachedSession.phone;
         this._cachedSession.email = email || this._cachedSession.email;
         this._cachedSession.name = name || this._cachedSession.name;
-
+        
+        this.resetMessageCount();  // Add this line
         this.saveSession(this._cachedSession);
         window.DebugLogger.log('Lead info updated:', { leadId, phone, email, name });
     }
