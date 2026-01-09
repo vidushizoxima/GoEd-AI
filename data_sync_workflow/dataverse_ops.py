@@ -24,6 +24,9 @@ async def create_engagement_history(dataverse_client, data: Dict) -> str | None:
         "zx_usermessagecount": data["user_message_count"],
         "zx_assistantmessagecount": data["assistant_message_count"],
         "zx_postgressessionid": data["session_id"],
+        "zx_chatstarttime": data["created_at"].isoformat() if data.get("created_at") else None,
+        "zx_chatendtime": data["last_activity"].isoformat() if data.get("last_activity") else None,
+        "zx_engagementsource": 128780004,
     }
     
     if data.get("lead_id"):
