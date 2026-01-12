@@ -1,0 +1,104 @@
+name: Build and Deploy VectorDB Workflow to AKS
+
+on:
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/vectordb-workflow
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    
+    - name: Log in to GitHub Container Registry
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    
+    - name: Extract metadata
+      id: meta
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        tags: |
+          type=sha,prefix=
+          type=raw,value=latest
+    
+    - name: Build and push Docker image
+      uses: docker/build-push-action@v5
+      with:
+        context: ./vectordB_workflow
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+    
+    - name: Azure Login
+      uses: azure/login@v1
+      with:
+        creds: ${{ secrets.AZURE_CREDENTIALS }}
+    
+    - name: Set AKS context
+      uses: azure/aks-set-context@v3
+      with:
+        resource-group: ${{ secrets.AKS_RESOURCE_GROUP }}
+        cluster-name: ${{ secrets.AKS_CLUSTER_NAME }}
+    
+    - name: Create/Update GHCR Image Pull Secret
+      run: |
+        kubectl create secret docker-registry ghcr-secret \
+          --docker-server=ghcr.io \
+          --docker-username=${{ github.actor }} \
+          --docker-password=${{ secrets.GHCR_PAT }} \
+          --dry-run=client -o yaml | kubectl apply -f -
+    
+    - name: Create/Update Kubernetes Secret
+      run: |
+        kubectl create secret generic vectordb-secrets \
+          --from-literal=POSTGRES_USER="${{ secrets.POSTGRES_USER }}" \
+          --from-literal=POSTGRES_PASSWORD="${{ secrets.POSTGRES_PASSWORD }}" \
+          --from-literal=POSTGRES_HOST="${{ secrets.POSTGRES_HOST }}" \
+          --from-literal=POSTGRES_DATABASE="${{ secrets.POSTGRES_DATABASE }}" \
+          --from-literal=POSTGRES_PORT="${{ secrets.POSTGRES_PORT }}" \
+          --from-literal=AZURE_OPENAI_API_KEY="${{ secrets.AZURE_OPENAI_API_KEY }}" \
+          --from-literal=AZURE_OPENAI_API_INSTANCE_NAME="${{ secrets.AZURE_OPENAI_API_INSTANCE_NAME }}" \
+          --from-literal=AZURE_OPENAI_API_VERSION="${{ secrets.AZURE_OPENAI_API_VERSION }}" \
+          --from-literal=AZURE_OPENAI_EMBEDDING_DEPLOYMENT="${{ secrets.AZURE_OPENAI_EMBEDDING_DEPLOYMENT }}" \
+          --from-literal=AZURE_OPENAI_EMBEDDING_MODEL="${{ secrets.AZURE_OPENAI_EMBEDDING_MODEL }}" \
+          --from-literal=CHUNK_SIZE="${{ secrets.CHUNK_SIZE }}" \
+          --from-literal=CHUNK_OVERLAP="${{ secrets.CHUNK_OVERLAP }}" \
+          --from-literal=MAX_FILE_SIZE_MB="${{ secrets.MAX_FILE_SIZE_MB }}" \
+          --from-literal=EMBEDDING_BATCH_SIZE="${{ secrets.EMBEDDING_BATCH_SIZE }}" \
+          --dry-run=client -o yaml | kubectl apply -f -
+    
+    - name: Update image tag in deployment
+      run: |
+        sed -i "s|ghcr.io/GITHUB_USERNAME/langchain-mcp-chatbot/vectordb-workflow:latest|${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest|g" k8s/vectordb-workflow-deployment.yaml
+    
+    - name: Deploy to AKS
+      run: |
+        kubectl apply -f k8s/vectordb-workflow-deployment.yaml
+        kubectl apply -f k8s/ingress.yaml
+    
+    - name: Verify deployment
+      run: |
+        kubectl rollout status deployment/vectordb-workflow --timeout=180s
+        kubectl get services vectordb-workflow-service
+        kubectl get ingress

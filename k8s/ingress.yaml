@@ -16,3 +16,11 @@ spec:
             name: mcp-server-service
             port:
               number: 80
+      - path: /vectordb(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: vectordb-workflow-service
+            port:
+              number: 80
+
