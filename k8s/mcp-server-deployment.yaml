@@ -61,7 +61,7 @@ metadata:
   labels:
     app: mcp-server
 spec:
-  type: LoadBalancer
+  type: ClusterIP  # Internal only - no external IP
   ports:
   - port: 80
     targetPort: 8001
