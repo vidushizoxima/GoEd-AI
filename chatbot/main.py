@@ -57,6 +57,7 @@ class ChatRequest(BaseModel):
 async def init_session(request: SessionInitRequest):
     """
     Handles linking a returning user's lead_id to a new Redis session.
+    Also sets a session_initialized flag to track that this session was created.
     """
     try:
         manager = RedisMessageManager(request.session_id)
@@ -67,6 +68,9 @@ async def init_session(request: SessionInitRequest):
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat()
         manager.redis.set(f"last_activity:{request.session_id}", now)
+        
+        # Mark that this session was initialized (to distinguish from archived sessions)
+        manager.redis.set(f"session_initialized:{request.session_id}", "true")
         
         logger.info(f"🔗 Linked Lead {request.lead_id} to Session {request.session_id}")
         return {"status": "success", "message": "Session initialized with lead_id"}
@@ -79,43 +83,87 @@ async def init_session(request: SessionInitRequest):
 async def get_session_status(session_id: str):
     """
     Check if a session is still active in Redis.
-    A session is considered expired if NO data exists for it.
+    
+    IMPROVED LOGIC:
+    - Check if session was ever initialized (has session_initialized flag OR messages)
+    - If never initialized → expired = False (brand new session)
+    - If was initialized but data gone → expired = True (archived session)
+    - If has data → expired = False (active session)
     """
     try:
         manager = RedisMessageManager(session_id)
         
-        # Check if activity tracking exists (this is the key indicator)
+        # Check if activity tracking exists
         has_activity = manager.redis.exists(f"last_activity:{session_id}")
         
         # Check if there are ANY messages
         message_count = manager.redis.llen(f"messages:{session_id}")
         
-        # Session is expired if both activity and messages are gone
-        # (meaning archive worker cleaned it up)
-        expired = not has_activity and message_count == 0
+        # Check if lead_id exists
+        has_lead_id = manager.redis.exists(f"lead_id:{session_id}")
         
-        logger.info(f"Session {session_id}: has_activity={has_activity}, "
-                   f"message_count={message_count}, expired={expired}")
+        # Check if session was ever initialized
+        was_initialized = manager.redis.exists(f"session_initialized:{session_id}")
+        
+        # Check if session has ANY data in Redis
+        session_has_data = has_activity or message_count > 0 or has_lead_id or was_initialized
+        
+        # Determine if session exists and was previously active
+        session_was_active = message_count > 0 or was_initialized
+        
+        if not session_has_data:
+            if session_was_active:
+                # Session existed before but all data is gone → ARCHIVED/EXPIRED
+                logger.info(f"⏰ Session {session_id} expired (was active, now archived)")
+                expired = True
+                exists = False
+            else:
+                # Truly new session - never had any data
+                logger.info(f"✨ New session {session_id} detected (no Redis data yet)")
+                expired = False
+                exists = False
+        else:
+            # Session has data in Redis
+            if has_activity and (message_count > 0 or was_initialized):
+                # Active session
+                logger.info(f"✅ Session {session_id} active (has_activity={has_activity}, messages={message_count})")
+                expired = False
+                exists = True
+            else:
+                # Partial data (edge case) - treat as expired if no activity
+                logger.warning(f"⚠️ Session {session_id} has partial data (activity={has_activity}, messages={message_count})")
+                expired = not has_activity
+                exists = True
         
         return {
             "session_id": session_id, 
-            "expired": expired
+            "expired": expired,
+            "exists": exists
         }
     except Exception as e:
         logger.error(f"Error checking session status: {e}")
-        return {"session_id": session_id, "expired": False}
+        # On error, assume session is valid to prevent false expiry
+        return {"session_id": session_id, "expired": False, "exists": False}
 
 
 @app.post("/chat")
 async def chat(request: ChatRequest):
     """
     Stream agent response with Redis session storage.
+    Marks session as initialized on first message.
     """
     if not request.query.strip():
         raise HTTPException(status_code=400, detail="Query cannot be empty")
 
     if not request.session_id:
         raise HTTPException(status_code=400, detail="session_id is required")
+
+    # Mark session as initialized when first message is sent
+    try:
+        manager = RedisMessageManager(request.session_id)
+        manager.redis.set(f"session_initialized:{request.session_id}", "true")
+    except Exception as e:
+        logger.warning(f"Could not mark session as initialized: {e}")
 
     async def event_generator() -> AsyncGenerator:
         """Generate streaming events from agent."""

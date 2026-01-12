@@ -76,15 +76,20 @@
             if (this.pollingInterval) clearInterval(this.pollingInterval);
 
             this.pollingInterval = setInterval(async () => {
-                const sessionId = this.sessionManager.getSessionId();
+                const session = this.sessionManager.getOrCreateSession();
+                const sessionId = session.session_id;
                 if (!sessionId) return;
 
                 // Check backend status
                 const status = await this.apiClient.checkSessionStatus(sessionId);
+                console.log(`🔄 [POLLING] Session ${sessionId.substring(0, 16)}... status:`, status);
                 
                 // If session expired on backend
                 if (status && status.expired === true) {
-                    console.warn("⏰ Session expired due to inactivity");
+                    console.warn("⏰ Session expired due to inactivity (detected by polling)");
+                    
+                    // Stop polling temporarily to prevent multiple triggers
+                    clearInterval(this.pollingInterval);
                     
                     // Clear old messages from UI
                     this.uiManager.clearMessages();
@@ -105,6 +110,9 @@
                         await this.apiClient.initSession(newSession.session_id, oldLeadId);
                         console.log(`🔗 Linked old lead_id ${oldLeadId} to new session`);
                     }
+                    
+                    // Restart polling with new session
+                    this._startInactivityPolling();
                 }
             }, 60000); // Check every 60 seconds
         }
@@ -153,38 +161,48 @@
                 return;
             }
 
-            // Check session status BEFORE sending message
-            const sessionId = this.sessionManager.getSessionId();
-            console.log(`🔍 Checking session ${sessionId} status...`);
-            const status = await this.apiClient.checkSessionStatus(sessionId);
-            console.log(`📊 Session status:`, status);
-            
-            if (status && status.expired === true) {
-                console.warn("⏰ Session expired - creating new session before sending message");
+            const session = this.sessionManager.getOrCreateSession();
+            const sessionId = session.session_id;
+
+            // Only check session status if:
+            // 1. This is a returning user (has lead_id), OR
+            // 2. This session has already sent messages before
+            const shouldCheckStatus = session.isReturning || this.sessionManager.getMessageCount() > 0;
+
+            if (shouldCheckStatus) {
+                console.log(`🔍 Checking session ${sessionId} status...`);
+                const status = await this.apiClient.checkSessionStatus(sessionId);
+                console.log(`📊 Session status:`, status);
                 
-                // Clear old messages
-                this.uiManager.clearMessages();
-                
-                // Show expiry message
-                this.uiManager.showExpiryMessage();
-                
-                // Create new session
-                const oldLeadId = this.sessionManager.getLeadId();
-                this.sessionManager._cachedSession = null;
-                const newSession = this.sessionManager.getOrCreateSession();
-                
-                // Re-link lead_id
-                if (oldLeadId) {
-                    await this.apiClient.initSession(newSession.session_id, oldLeadId);
+                if (status && status.expired === true) {
+                    console.warn("⏰ Session expired - creating new session before sending message");
+                    
+                    // Clear old messages
+                    this.uiManager.clearMessages();
+                    
+                    // Show expiry message
+                    this.uiManager.showExpiryMessage();
+                    
+                    // Create new session
+                    const oldLeadId = this.sessionManager.getLeadId();
+                    this.sessionManager._cachedSession = null;
+                    const newSession = this.sessionManager.getOrCreateSession();
+                    
+                    // Re-link lead_id
+                    if (oldLeadId) {
+                        await this.apiClient.initSession(newSession.session_id, oldLeadId);
+                    }
+                    
+                    // Now continue with the message using new session
+                    const newSessionId = newSession.session_id;
+                    this._sendMessageToBackend(message, newSessionId);
+                    return;
                 }
-                
-                // Now continue with the message using new session
-                const newSessionId = this.sessionManager.getSessionId();
-                this._sendMessageToBackend(message, newSessionId);
-                return;
+            } else {
+                console.log('⏭️ Skipping status check for brand new session');
             }
 
-            // Session is valid, send normally
+            // Session is valid (or new), send normally
             this._sendMessageToBackend(message, sessionId);
         }
 
