@@ -105,7 +105,7 @@ jobs:
     
     - name: Update image tag in deployment
       run: |
-        sed -i "s|ghcr.io/GITHUB_USERNAME/education-custom-chatbot/mcp-server:latest|${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}|g" k8s/mcp-server-deployment.yaml
+        sed -i "s|ghcr.io/GITHUB_USERNAME/education-custom-chatbot/mcp-server:latest|${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest|g" k8s/mcp-server-deployment.yaml
     
     - name: Deploy to AKS
       run: |
