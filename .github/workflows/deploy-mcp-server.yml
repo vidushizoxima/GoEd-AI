@@ -112,15 +112,7 @@ jobs:
       run: |
         kubectl apply -f k8s/mcp-server-deployment.yaml
     
-    - name: Wait for rollout and verify health
+    - name: Verify deployment
       run: |
-        echo "⏳ Waiting for deployment rollout..."
-        kubectl rollout status deployment/mcp-server --timeout=180s
-        
-        echo "🔍 Verifying pod health..."
-        kubectl get pods -l app=mcp-server -o wide
-        
-        echo "📊 Checking service status..."
+        kubectl rollout status deployment/mcp-server --timeout=120s
         kubectl get services mcp-server-service
-        
-        echo "✅ Deployment complete!"

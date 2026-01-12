@@ -9,8 +9,8 @@ spec:
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxUnavailable: 0     # Old pod stays alive until new pod is ready
-      maxSurge: 1           # Allows one extra pod temporarily
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: mcp-server
