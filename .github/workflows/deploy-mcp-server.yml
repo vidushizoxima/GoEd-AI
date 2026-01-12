@@ -3,15 +3,6 @@ name: Build and Deploy MCP Server to AKS
 on:
   # Manual trigger - click "Run workflow" button in GitHub Actions
   workflow_dispatch:
-    inputs:
-      environment:
-        description: 'Deployment environment'
-        required: true
-        default: 'production'
-        type: choice
-        options:
-          - production
-          - staging
 
 env:
   REGISTRY: ghcr.io
