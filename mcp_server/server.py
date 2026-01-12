@@ -43,6 +43,17 @@ mcp = FastMCP("DB_MCP", lifespan=lifespan)
 
 
 # ============================================================
+# HEALTH CHECK ENDPOINT
+# ============================================================
+from starlette.responses import JSONResponse
+
+@mcp.custom_route("/education/health", methods=["GET"])
+async def health_check(request):
+    """Health check endpoint for Kubernetes liveness/readiness probes."""
+    return JSONResponse({"status": "healthy", "service": "education-mcp-server"})
+
+
+# ============================================================
 # TOOLS
 # ============================================================
 
