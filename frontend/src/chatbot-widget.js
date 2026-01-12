@@ -253,8 +253,12 @@
                 onToolResult: (toolName, content) => {
                     console.log(`Tool ${toolName} executed:`, content);
 
-                    // Check if lead was captured
+                    // If check_lead or create_lead was called, user has shared contact info
                     if (toolName === 'check_lead' || toolName === 'create_lead') {
+                        // Mark that contact was provided (regardless of found/not_found)
+                        this.sessionManager.markContactProvided();
+                        
+                        // Handle lead capture for successful cases
                         this._handleLeadCapture(content);
                     }
                 },
@@ -307,7 +311,7 @@
 
                 // Check if lead was successfully captured
                 if (data.status === 'success' && data.lead_id) {
-                    console.log('Lead captured:', data.lead_id);
+                    console.log('✅ Lead captured:', data.lead_id);
 
                     // Update session with lead info (this also resets message count)
                     this.sessionManager.updateLeadInfo(
@@ -316,12 +320,13 @@
                         data.email || null,
                         data.name || null
                     );
-                    
-                    // Mark that contact was provided in this session
-                    this.sessionManager.markContactProvided();
+                } else if (data.status === 'not_found') {
+                    console.log('ℹ️ Contact details provided but lead not found in system');
+                    // Contact was provided, just not found - this is fine
+                    // contactProvidedInSession is already marked in onToolResult
                 }
             } catch (e) {
-                // Only log unexpected errors
+                // Only log unexpected errors (not "not_found" cases)
                 if (!String(toolContent).includes('"status":"not_found"')) {
                     console.error('Error parsing lead capture data:', e, toolContent);
                 }
