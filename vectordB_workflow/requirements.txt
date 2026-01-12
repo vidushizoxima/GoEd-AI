@@ -11,6 +11,7 @@ langchain-openai
 unstructured[pdf]
 docx2txt
 pypdf
-python-magic-bin
+python-magic-bin; sys_platform == "win32"
+python-magic; sys_platform == "linux"
 #requests
 python-pptx
