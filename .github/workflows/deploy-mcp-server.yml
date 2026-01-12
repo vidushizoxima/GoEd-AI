@@ -65,6 +65,14 @@ jobs:
         resource-group: ${{ secrets.AKS_RESOURCE_GROUP }}
         cluster-name: ${{ secrets.AKS_CLUSTER_NAME }}
     
+    - name: Create/Update GHCR Image Pull Secret
+      run: |
+        kubectl create secret docker-registry ghcr-secret \
+          --docker-server=ghcr.io \
+          --docker-username=${{ github.actor }} \
+          --docker-password=${{ secrets.GITHUB_TOKEN }} \
+          --dry-run=client -o yaml | kubectl apply -f -
+    
     - name: Create/Update Kubernetes Secret from GitHub Secrets
       run: |
         kubectl create secret generic mcp-secrets \
