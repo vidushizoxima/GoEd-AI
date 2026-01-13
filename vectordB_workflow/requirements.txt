@@ -8,9 +8,12 @@ langchain-core
 langchain-text-splitters
 langchain-community
 langchain-openai
-unstructured[pdf]
-docx2txt
 pypdf
-python-magic-bin
+docx2txt
+python-magic-bin; sys_platform == "win32"
+python-magic; sys_platform == "linux"
 #requests
 python-pptx
+pdfminer.six
+beautifulsoup4
+unstructured

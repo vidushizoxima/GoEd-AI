@@ -1,0 +1,26 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mcp-server-ingress
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+spec:
+  ingressClassName: nginx
+  rules:
+  - http:
+      paths:
+      - path: /mcp(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: mcp-server-service
+            port:
+              number: 80
+      - path: /vectordb(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: vectordb-workflow-service
+            port:
+              number: 80
+

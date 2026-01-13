@@ -61,7 +61,7 @@ metadata:
   labels:
     app: mcp-server
 spec:
-  type: LoadBalancer
+  type: ClusterIP  # Using Ingress for public access
   ports:
   - port: 80
     targetPort: 8001

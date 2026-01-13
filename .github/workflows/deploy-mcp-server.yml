@@ -65,6 +65,14 @@ jobs:
         resource-group: ${{ secrets.AKS_RESOURCE_GROUP }}
         cluster-name: ${{ secrets.AKS_CLUSTER_NAME }}
     
+    - name: Create/Update GHCR Image Pull Secret
+      run: |
+        kubectl create secret docker-registry ghcr-secret \
+          --docker-server=ghcr.io \
+          --docker-username=${{ github.actor }} \
+          --docker-password=${{ secrets.GHCR_PAT }} \
+          --dry-run=client -o yaml | kubectl apply -f -
+    
     - name: Create/Update Kubernetes Secret from GitHub Secrets
       run: |
         kubectl create secret generic mcp-secrets \
@@ -97,7 +105,7 @@ jobs:
     
     - name: Update image tag in deployment
       run: |
-        sed -i "s|ghcr.io/GITHUB_USERNAME/education-custom-chatbot/mcp-server:latest|${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}|g" k8s/mcp-server-deployment.yaml
+        sed -i "s|ghcr.io/GITHUB_USERNAME/education-custom-chatbot/mcp-server:latest|${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest|g" k8s/mcp-server-deployment.yaml
     
     - name: Deploy to AKS
       run: |
