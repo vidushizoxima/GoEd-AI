@@ -153,6 +153,7 @@ async def check_lead(
     """
     Checks Dataverse Lead table for the given phone number or email ID. 
     Call this tool whenever a user provides a phone number, an email, or both.
+    Returns lead information including previous conversation context to avoid asking duplicate questions.
     """
     logger.info(f"Checking lead for phone: {phone_number}, email: {email_id}")
 
@@ -168,7 +169,8 @@ async def check_lead(
             return {"status": "error", "message": "No search criteria provided"}
 
         filter_query = " or ".join(filters)
-        endpoint = f"zx_leads?$filter={filter_query}&$select=zx_emailid,zx_leadid,zx_mobilenumber"
+        # UPDATED: Added zx_context to the select query
+        endpoint = f"zx_leads?$filter={filter_query}&$select=zx_emailid,zx_leadid,zx_mobilenumber,zx_context"
         
         # Use dataverse client
         data = await dataverse.get(endpoint)
@@ -177,15 +179,23 @@ async def check_lead(
         if not leads:
             return {"status": "not_found", "message": "No lead found"}
 
-        # Extract Lead ID for the Orchestrator
+        # Extract Lead ID and context for the Orchestrator
         lead = leads[0]
+        context = lead.get("zx_context", "")
+        
         result = {
             "status": "success",
             "lead_id": lead.get("zx_leadid"),
             "email": lead.get("zx_emailid"),
             "phone": lead.get("zx_mobilenumber"),
+            "previous_context": context if context else None,  # Include previous chat context
         }
-        logger.info(f"Lead found: {result}")
+        
+        if context:
+            logger.info(f"Lead found with previous context: {result}")
+        else:
+            logger.info(f"Lead found (no previous context): {result}")
+            
         return result
 
     except Exception as e:
@@ -244,19 +254,56 @@ async def create_lead(
     interested_branch_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Creates a lead in Dataverse once agent has collected relevant information. You need basic details like phone and name to be there.
-    Do not forget to call this tool after getting information. 
+    Creates a lead in Dataverse after collecting relevant information from conversation.
+    
+    <required_fields>
+        - phone: 10-digit mobile number (mandatory)
+        - leadname: Full name of the lead
+    </required_fields>
+    
+    <field_mappings>
+        <highestqualification description="Educational level of the lead">
+            <option value="128780000">12th - High school completed</option>
+            <option value="128780001">Diploma - Vocational diploma</option>
+            <option value="128780002">Graduation - Bachelor's degree</option>
+            <option value="128780003">Post Graduation - Master's or higher</option>
+            <option value="128780004">Other - Any other qualification</option>
+        </highestqualification>
+        
+        <leadtype description="Category of the lead">
+            <option value="128780000">Student - Current student or recent graduate</option>
+            <option value="128780001">Parent - Guardian inquiring for child</option>
+            <option value="128780002">Working Professional - Employed individual seeking courses</option>
+        </leadtype>
+        
+        <leadsource description="Fixed value for website source">
+            <option value="128780000">Website - All leads come from website currently</option>
+        </leadsource>
+        
+        <priority description="Lead quality score based on academic performance">
+            Choose based on overall lead quality:
+            <option value="128780000">High Priority - Excellent scores (90%+), top entrance ranks, clear goals, relevant experience</option>
+            <option value="128780001">Medium Priority - Good scores (70-89%), decent entrance results, some clarity</option>
+            <option value="128780002">Low Priority - Average/below scores (below 70%), unclear background or goals</option>
+        </priority>
+    </field_mappings>
+    
+    <instructions>
+        - Infer highestqualification and leadtype from conversation context
+        - Always set leadsource to 128780000 (website)
+        - Evaluate priority based on academic performance, entrance scores, work experience, and career clarity
+        - Send numeric values without commas (e.g., 1287880000)
+        - Call this tool once sufficient information is gathered
+    </instructions>
     """
     logger.info(f"Creating lead with phone: {phone}")
-
-    # Validation
+    
     if not phone or not phone.isdigit() or len(phone) != 10:
         return {
             "status": "error",
             "message": "Phone number is mandatory and must be exactly 10 digits."
         }
-
-    # Build Payload
+    
     payload = {
         "zx_mobilenumber": phone,
         "zx_leadname": leadname,
@@ -264,45 +311,41 @@ async def create_lead(
         "zx_city": city,
         "zx_pincode": pincode
     }
-
+    
     # if dob: payload["zx_dateofbirth"] = dob
     # if gender is not None: payload["zx_gender"] = int(gender)
-    # if leadsource is not None: payload["zx_leadsource"] = int(leadsource)
-    # if leadtype is not None: payload["zx_leadtype"] = int(leadtype)
-    # if leadstatus is not None: payload["zx_leadstatus"] = int(leadstatus)
-    # if priority is not None: payload["zx_priority"] = int(priority)
-    # if highestqualification is not None: payload["zx_highestqualification"] = int(highestqualification)
+    if leadsource is not None: payload["zx_leadsource"] = int(leadsource)
+    if leadtype is not None: payload["zx_leadtype"] = int(leadtype)
+    if leadstatus is not None: payload["zx_leadstatus"] = int(leadstatus)
+    if priority is not None: payload["zx_priority"] = int(priority)
+    if highestqualification is not None: payload["zx_highestqualification"] = int(highestqualification)
     
     # if interested_course_id:
     #     payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
     # if interested_branch_id:
     #     payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
-
    
     payload = {k: v for k, v in payload.items() if v is not None}
-
+    
     try:
         status_code, headers, body = await dataverse.post("zx_leads", payload)
-
         if status_code not in (201, 204):
             return {
                 "status": "error",
                 "message": f"Dataverse error {status_code}",
                 "details": body
             }
-
-        # Extract the new Lead ID from the OData-EntityId header
+        
         lead_id = headers.get("OData-EntityId") or headers.get("odata-entityid")
         if lead_id:
             lead_id = lead_id.split("(")[-1].strip(")")
-
+        
         return {
             "status": "success",
             "message": "Lead created successfully",
             "lead_id": lead_id,
             "created_at": time.time()
         }
-
     except Exception as e:
         logger.error(f"Create lead failed: {str(e)}")
         return {"status": "error", "message": str(e)}
