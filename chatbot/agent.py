@@ -92,7 +92,7 @@ async def get_or_create_agent():
 
             # Select only approved tools
             selected_tool_names = [
-                "update_lead", "check_lead", "create_lead", "send_email", "get_knowledge_base"
+                "update_lead", "check_lead", "create_lead", "send_email", "get_knowledge_base", "check_seat_availability"
             ]
             selected_tools = [
                 tool for tool in tools

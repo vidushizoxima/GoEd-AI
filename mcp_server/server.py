@@ -350,6 +350,149 @@ async def create_lead(
         logger.error(f"Create lead failed: {str(e)}")
         return {"status": "error", "message": str(e)}
 
+@mcp.tool()
+async def check_seat_availability(
+    course_name: str = "",
+    branch_name: str = "",
+    category: str = ""
+) -> Dict[str, Any]:
+    """
+    Check seat availability for courses and branches at Prime Institute of Technology.
+
+    <search_behavior>
+        - Works with partial inputs (course / branch / category)
+        - If nothing is provided, returns all seat records
+        - Case-insensitive search (Dataverse default)
+        - Handles common branch abbreviations
+    </search_behavior>
+    """
+
+    logger.info(
+        f"Checking seats - Course: {course_name}, "
+        f"Branch: {branch_name}, Category: {category}"
+    )
+
+    # ----------------------------
+    # Helper: escape OData strings
+    # ----------------------------
+    def esc(value: str) -> str:
+        """Escape single quotes for OData"""
+        return value.replace("'", "''")
+
+    # ----------------------------
+    # Branch abbreviation mapping
+    # ----------------------------
+    branch_map = {
+        "cse": "Computer Science Engineering",
+        "cs": "Computer Science Engineering",
+        "ece": "Electronics & Communication Engineering",
+        "ec": "Electronics & Communication Engineering",
+        "me": "Mechanical Engineering",
+        "mech": "Mechanical Engineering",
+        "civil": "Civil Engineering",
+        "ce": "Civil Engineering",
+        "eee": "Electrical Engineering",
+        "electrical": "Electrical Engineering"
+    }
+
+    # Expand branch abbreviation if needed
+    if branch_name and branch_name.strip():
+        key = branch_name.lower().strip()
+        branch_name = branch_map.get(key, branch_name)
+
+    try:
+        # ----------------------------
+        # Build OData filters safely
+        # ----------------------------
+        filters = []
+
+        if course_name and course_name.strip():
+            filters.append(
+                f"contains(zx_course,'{esc(course_name.strip())}')"
+            )
+
+        if branch_name and branch_name.strip():
+            filters.append(
+                f"contains(zx_branch,'{esc(branch_name.strip())}')"
+            )
+
+        if category and category.strip():
+            filters.append(
+                f"contains(zx_category,'{esc(category.strip())}')"
+            )
+
+        filter_query = " and ".join(filters)
+
+        # ----------------------------
+        # Build endpoint
+        # ----------------------------
+        endpoint = (
+            "zx_seatavailabilities"
+            "?$select=zx_course,zx_branch,zx_category,"
+            "zx_totalseats,zx_remainingseats"
+        )
+
+        if filter_query:
+            endpoint += f"&$filter={filter_query}"
+
+        logger.info(f"Dataverse endpoint: {endpoint}")
+
+        # ----------------------------
+        # Call Dataverse
+        # ----------------------------
+        data = await dataverse.get(endpoint)
+        records = data.get("value", [])
+
+        if not records:
+            return {
+                "status": "not_found",
+                "message": "No seat data found"
+            }
+
+        # ----------------------------
+        # Process results
+        # ----------------------------
+        seat_data = []
+        total_sum = 0
+        remaining_sum = 0
+
+        for r in records:
+            total = int(r.get("zx_totalseats") or 0)
+            remaining = int(r.get("zx_remainingseats") or 0)
+
+            seat_data.append({
+                "course": r.get("zx_course"),
+                "branch": r.get("zx_branch"),
+                "category": r.get("zx_category"),
+                "total_seats": total,
+                "remaining_seats": remaining,
+                "filled_seats": total - remaining
+            })
+
+            total_sum += total
+            remaining_sum += remaining
+
+        logger.info(f"✓ Found {len(seat_data)} seat records")
+
+        return {
+            "status": "success",
+            "count": len(seat_data),
+            "summary": {
+                "total_seats": total_sum,
+                "remaining_seats": remaining_sum,
+                "filled_seats": total_sum - remaining_sum
+            },
+            "details": seat_data
+        }
+
+    except Exception as e:
+        logger.error(f"✗ Seat check error: {e}")
+        return {
+            "status": "error",
+            "message": str(e)
+        }
+
+
 
 @mcp.tool()
 async def get_courses_with_branches(search_query: str = "") -> Dict[str, Any]:
