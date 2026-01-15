@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from pydantic import BaseModel
 import logging
 import asyncio
+from datetime import datetime, timezone
 
 
 from agent import process_query
@@ -67,7 +68,6 @@ async def init_session(request: SessionInitRequest):
         manager.redis.set(f"lead_id:{request.session_id}", request.lead_id)
         
         # Set initial activity so the worker doesn't archive it immediately
-        from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat()
         manager.redis.set(f"last_activity:{request.session_id}", now)
         
@@ -98,8 +98,8 @@ async def get_session_status(session_id: str):
         # Check if activity tracking exists
         has_activity = manager.redis.exists(f"last_activity:{session_id}")
         
-        # Check if there are ANY messages
-        message_count = manager.redis.llen(f"messages:{session_id}")
+        # Check if there are ANY messages (using correct key format)
+        message_count = manager.redis.llen(f"messages:list:{session_id}")
         
         # Check if lead_id exists
         has_lead_id = manager.redis.exists(f"lead_id:{session_id}")
@@ -168,22 +168,22 @@ async def chat(request: ChatRequest):
         logger.warning(f"Could not mark session as initialized: {e}")
 
     async def event_generator() -> AsyncGenerator:
-     try:
-        async for chunk in process_query(request.query, request.session_id):
-            yield f"{json.dumps(chunk)}\n"
+        try:
+            async for chunk in process_query(request.query, request.session_id):
+                yield f"{json.dumps(chunk)}\n"
 
-     except asyncio.CancelledError:
-        logger.warning(
-            f"⚠️ Client disconnected during stream | session={request.session_id}"
-        )
-        raise  # REQUIRED
+        except asyncio.CancelledError:
+            logger.warning(
+                f"⚠️ Client disconnected during stream | session={request.session_id}"
+            )
+            raise  # REQUIRED
 
-     except Exception as e:
-        logger.error(
-            f"Streaming error for session {request.session_id}: {e}",
-            exc_info=True
-        )
-        yield f"{json.dumps({'type': 'error', 'error': str(e)})}\n"
+        except Exception as e:
+            logger.error(
+                f"Streaming error for session {request.session_id}: {e}",
+                exc_info=True
+            )
+            yield f"{json.dumps({'type': 'error', 'error': str(e)})}\n"
 
 
     return StreamingResponse(

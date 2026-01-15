@@ -1,9 +1,15 @@
 import json
 import os
+import logging
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Optional
 import redis
 import asyncio
+from langchain_core.messages import HumanMessage
+from client.config import llm
+
+# Setup logging
+logger = logging.getLogger(__name__)
 
 # Indian Standard Time (IST) - UTC+5:30
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -162,8 +168,8 @@ class RedisMessageManager:
             wait_time += check_interval
 
         # Timeout reached, proceed anyway
-        print(
-            f"⚠️ Summary took too long (>{self.summary_timeout}s), proceeding anyway")
+        logger.warning(
+            f"Summary took too long (>{self.summary_timeout}s), proceeding anyway")
 
     async def _async_rolling_summarize(self):
         """
@@ -217,9 +223,6 @@ class RedisMessageManager:
             Be factual and specific. Do not repeat information from previous summary unless updated."""
 
             # Call LLM - await for completion
-            from client.config import llm
-            from langchain_core.messages import HumanMessage
-
             response = await asyncio.shield(
                 llm.ainvoke([HumanMessage(content=summary_prompt)])
            )
@@ -244,15 +247,15 @@ class RedisMessageManager:
             # Execute both writes at once
             pipe.execute()
 
-            print(f"✅ Summary completed for session {self.session_id}")
-            print(f"📝 Summary: {new_summary}")
+            logger.info(f"Summary completed for session {self.session_id}")
+            logger.debug(f"Summary: {new_summary}")
 
         except asyncio.CancelledError:
               self.redis.delete(self.summary_in_progress_key)
               raise
 
         except Exception as e:
-              print(f"⚠️ Summary error: {e}")
+              logger.error(f"Summary error: {e}")
 
         finally:
               self.redis.delete(self.summary_in_progress_key)
@@ -318,7 +321,7 @@ class RedisMessageManager:
 
             return "\n\n".join(context_parts) if context_parts else ""
         except Exception as e:
-            print(f"Error in get_context_for_chat: {e}")
+            logger.error(f"Error in get_context_for_chat: {e}")
             return ""
 
     def get_full_transcript(self) -> List[Dict]:
@@ -420,6 +423,10 @@ class RedisMessageManager:
             self.message_count_key,
             self.user_message_count_key,
             self.last_summarized_index_key,
-            self.summary_in_progress_key
+            self.summary_in_progress_key,
+            self.last_activity_key,
+            self.created_at_key,
+            self.lead_id_key,
+            f"session_initialized:{self.session_id}"
         )
         pipe.execute()

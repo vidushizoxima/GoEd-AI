@@ -6,6 +6,8 @@ from typing import Any, Dict, Optional
 from email.mime.text import MIMEText
 from dotenv import load_dotenv
 from fastmcp import FastMCP
+from starlette.responses import JSONResponse
+import aiosmtplib
 
 from client import embeddings, postgres, redis_client, dataverse
 
@@ -35,6 +37,7 @@ async def lifespan(server: FastMCP):
     # Shutdown logic
     logger.info("Shutting down... closing connections.")
     await postgres.close()
+    await dataverse.close()
     redis_client.close()
 
 
@@ -45,7 +48,6 @@ mcp = FastMCP("DB_MCP", lifespan=lifespan)
 # ============================================================
 # HEALTH CHECK ENDPOINT
 # ============================================================
-from starlette.responses import JSONResponse
 
 @mcp.custom_route("/education/health", methods=["GET"])
 async def health_check(request):
@@ -217,8 +219,7 @@ async def send_email(to_email: str, subject: str, html_body: str) -> str:
         msg['From'] = f"{FROM_NAME} <{FROM_EMAIL}>"
         msg['To'] = to_email
 
-        # Lazy import for faster startup
-        import aiosmtplib
+        
         await aiosmtplib.send(
             msg,
             hostname=SMTP_HOST,

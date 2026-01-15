@@ -1,19 +1,24 @@
 import asyncio
 import json
 import os
+import logging
 from langsmith import traceable
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AIMessage, ToolMessage
 from client.config import llm
 from client.mcp_tools import mcpserver
-from state import AgentContext
+from client.memory_manager import RedisMessageManager
+from state import AgentContext, AgentState
+
+# Setup logging
+logger = logging.getLogger(__name__)
 
 # ==================== AGENT SINGLETON ====================
 
 _agent_instance = None
 _agent_lock = asyncio.Lock()
-_base_prompt = None
+_agent_state = AgentState()  # Use AgentState to cache prompt
 
 
 # ==================== MIDDLEWARE ====================
@@ -26,7 +31,6 @@ class InjectRedisContext(AgentMiddleware):
         if not session_id:
             return None
         
-        from client.memory_manager import RedisMessageManager
         manager = RedisMessageManager(session_id)
         context = manager.get_context_for_chat()
         
@@ -68,7 +72,7 @@ class HandleToolErrors(AgentMiddleware):
         try:
             return await handler(request)
         except Exception as e:
-            print(f"⚠️ Tool error in {request.tool_call.get('name', 'unknown')}: {e}")
+            logger.warning(f"Tool error in {request.tool_call.get('name', 'unknown')}: {e}")
             return ToolMessage(
                 content=f"Tool execution failed: {str(e)}",
                 tool_call_id=request.tool_call.get("id")
@@ -77,14 +81,14 @@ class HandleToolErrors(AgentMiddleware):
 
 async def get_or_create_agent():
     """Create agent singleton with middleware"""
-    global _agent_instance, _base_prompt
+    global _agent_instance, _agent_state
 
     if _agent_instance is not None:
         return _agent_instance
 
     async with _agent_lock:
         if _agent_instance is None:
-            print("🔧 Creating agent singleton (first time only)...")
+            logger.info("Creating agent singleton (first time only)...")
 
             # Fetch tools once from MCP
             client = await mcpserver()
@@ -99,18 +103,18 @@ async def get_or_create_agent():
                 if tool.name in selected_tool_names
             ]
 
-            # Fetch base prompt once
+            # Fetch base prompt once and cache in AgentState
             prompt_response = await client.get_prompt(
                 server_name="DB_MCP",
                 prompt_name="get_prompt",
                 arguments={"prompt_id": "Prompt-1"}
             )
-            _base_prompt = prompt_response[0].content
+            _agent_state.prompt = prompt_response[0].content
 
             _agent_instance = create_agent(
                 model=llm,
                 tools=selected_tools,
-                system_prompt=_base_prompt,
+                system_prompt=_agent_state.prompt,
                 middleware=[
                     InjectRedisContext(),
                     HandleToolErrors()
@@ -118,7 +122,7 @@ async def get_or_create_agent():
                 context_schema=AgentContext
             )
 
-            print("✅ Agent singleton created with middleware")
+            logger.info("Agent singleton created with middleware")
 
     return _agent_instance
 
@@ -137,7 +141,6 @@ async def process_query(query: str, session_id: str):
     agent = await get_or_create_agent()
 
     # Get Redis manager for this session
-    from client.memory_manager import RedisMessageManager
     message_manager = RedisMessageManager(session_id)
 
     # Store user message in Redis (triggers summary if needed)
@@ -174,9 +177,9 @@ async def process_query(query: str, session_id: str):
         elif isinstance(token, ToolMessage):
             if token.name in ["check_lead", "create_lead"]:
                 try:
-                    # 1. DEBUG: See exactly what the raw content is
-                    print(f"DEBUG: Raw tool content type: {type(token.content)}")
-                    print(f"DEBUG: Raw tool content value: {token.content}")
+                    # Parse tool content for lead tracking
+                    logger.debug(f"Raw tool content type: {type(token.content)}")
+                    logger.debug(f"Raw tool content value: {token.content}")
 
                     data = token.content
                     
@@ -205,14 +208,14 @@ async def process_query(query: str, session_id: str):
                         if l_id:
                             # Save lead_id to Redis
                             message_manager.set_lead_id(l_id)
-                            print(f"📊 [LEAD TRACKING] Successfully captured Lead ID: {l_id}")
+                            logger.info(f"[LEAD TRACKING] Successfully captured Lead ID: {l_id}")
                         else:
-                            print("⚠️ [LEAD TRACKING] Success returned but lead_id missing in data")
+                            logger.warning("[LEAD TRACKING] Success returned but lead_id missing in data")
                     else:
-                        print(f"ℹ️ [LEAD TRACKING] No lead linked. Tool returned: {data}")
+                        logger.info(f"[LEAD TRACKING] No lead linked. Tool returned: {data}")
 
                 except Exception as e:
-                    print(f"⚠️ [LEAD TRACKING] Critical error parsing output: {e}")
+                    logger.error(f"[LEAD TRACKING] Critical error parsing output: {e}")
 
             # Emit tool results for UI visibility
             # Serialize properly as JSON to avoid Python single-quote issues
