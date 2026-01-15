@@ -220,7 +220,10 @@ class RedisMessageManager:
             from client.config import llm
             from langchain_core.messages import HumanMessage
 
-            response = await llm.ainvoke([HumanMessage(content=summary_prompt)])
+            response = await asyncio.shield(
+                llm.ainvoke([HumanMessage(content=summary_prompt)])
+           )
+
             new_summary = response.content
 
             # OPTIMIZED: Use pipeline for multiple writes
@@ -244,12 +247,16 @@ class RedisMessageManager:
             print(f"✅ Summary completed for session {self.session_id}")
             print(f"📝 Summary: {new_summary}")
 
+        except asyncio.CancelledError:
+              self.redis.delete(self.summary_in_progress_key)
+              raise
+
         except Exception as e:
-            print(f"⚠️ Summary error: {e}")
+              print(f"⚠️ Summary error: {e}")
 
         finally:
-            # Clear the "in progress" flag when done
-            self.redis.delete(self.summary_in_progress_key)
+              self.redis.delete(self.summary_in_progress_key)
+
 
     def get_context_for_chat(self) -> str:
         """

@@ -6,6 +6,8 @@ from typing import AsyncGenerator
 from contextlib import asynccontextmanager
 from pydantic import BaseModel
 import logging
+import asyncio
+
 
 from agent import process_query
 from client.memory_manager import RedisMessageManager, RedisConnectionPool
@@ -166,13 +168,23 @@ async def chat(request: ChatRequest):
         logger.warning(f"Could not mark session as initialized: {e}")
 
     async def event_generator() -> AsyncGenerator:
-        """Generate streaming events from agent."""
-        try:
-            async for chunk in process_query(request.query, request.session_id):
-                yield f"{json.dumps(chunk)}\n"
-        except Exception as e:
-            logger.error(f"Streaming error for session {request.session_id}: {e}", exc_info=True)
-            yield f"{json.dumps({'type': 'error', 'error': str(e)})}\n"
+     try:
+        async for chunk in process_query(request.query, request.session_id):
+            yield f"{json.dumps(chunk)}\n"
+
+     except asyncio.CancelledError:
+        logger.warning(
+            f"⚠️ Client disconnected during stream | session={request.session_id}"
+        )
+        raise  # REQUIRED
+
+     except Exception as e:
+        logger.error(
+            f"Streaming error for session {request.session_id}: {e}",
+            exc_info=True
+        )
+        yield f"{json.dumps({'type': 'error', 'error': str(e)})}\n"
+
 
     return StreamingResponse(
         event_generator(),
