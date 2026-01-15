@@ -24,4 +24,11 @@ spec:
             name: vectordb-workflow-service
             port:
               number: 80
+      - path: /chatbot(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: chatbot-service
+            port:
+              number: 80
 
