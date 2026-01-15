@@ -164,7 +164,10 @@ class RedisMessageManager:
                 return
 
             # Wait before checking again
-            await asyncio.sleep(check_interval)
+            try:
+              await asyncio.shield(asyncio.sleep(check_interval))
+            except asyncio.CancelledError:
+              return
             wait_time += check_interval
 
         # Timeout reached, proceed anyway
@@ -252,7 +255,7 @@ class RedisMessageManager:
 
         except asyncio.CancelledError:
               self.redis.delete(self.summary_in_progress_key)
-              raise
+              return
 
         except Exception as e:
               logger.error(f"Summary error: {e}")
