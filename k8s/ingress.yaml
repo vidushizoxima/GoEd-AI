@@ -31,4 +31,10 @@ spec:
             name: chatbot-service
             port:
               number: 80
-
+      - path: /widget(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: frontend-widget-service
+            port:
+              number: 80

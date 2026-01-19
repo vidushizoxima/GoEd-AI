@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend-widget
+  labels:
+    app: frontend-widget
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate  # Avoids needing double resources during updates
+  selector:
+    matchLabels:
+      app: frontend-widget
+  template:
+    metadata:
+      labels:
+        app: frontend-widget
+    spec:
+      imagePullSecrets:
+      - name: ghcr-secret
+      containers:
+      - name: frontend-widget
+        image: ghcr.io/GITHUB_USERNAME/langchain-mcp-chatbot/frontend-widget:latest
+        ports:
+        - containerPort: 80
+        resources:
+          requests:
+            memory: "32Mi"   # NGINX is very lightweight
+            cpu: "10m"
+          limits:
+            memory: "64Mi"
+            cpu: "50m"
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 80
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 2
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 80
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 2
+          failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend-widget-service
+  labels:
+    app: frontend-widget
+spec:
+  type: ClusterIP
+  ports:
+  - port: 80
+    targetPort: 80
+  selector:
+    app: frontend-widget
