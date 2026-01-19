@@ -1,7 +1,7 @@
 /**
  * Chatbot Widget Bundle
  * Auto-generated - Do not edit directly
- * Generated: 2026-01-19T10:51:40.263Z
+ * Generated: 2026-01-19T11:20:57.953Z
  */
 
 // Auto-inject CSS styles
