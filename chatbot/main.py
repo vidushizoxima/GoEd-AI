@@ -173,10 +173,12 @@ async def chat(request: ChatRequest):
                 yield f"{json.dumps(chunk)}\n"
 
         except asyncio.CancelledError:
+            # ✅ Log but DON'T re-raise - let stream close gracefully
             logger.warning(
                 f"⚠️ Client disconnected during stream | session={request.session_id}"
             )
-            raise  # REQUIRED
+            # Stream will close naturally, no re-raise needed
+            return
 
         except Exception as e:
             logger.error(
@@ -184,7 +186,6 @@ async def chat(request: ChatRequest):
                 exc_info=True
             )
             yield f"{json.dumps({'type': 'error', 'error': str(e)})}\n"
-
 
     return StreamingResponse(
         event_generator(),

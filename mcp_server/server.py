@@ -236,6 +236,101 @@ async def send_email(to_email: str, subject: str, html_body: str) -> str:
         logger.error(f"Email failed: {e}")
         return f"Error sending email: {str(e)}"
 
+@mcp.tool()
+async def create_enquiry_lead(
+    phone: str,
+    leadname: str,
+    email: Optional[str] = None,
+    # Standard choice fields
+    leadtype: int = 128780003, # Defaulting to Enquiry/Student context
+    leadsource: int = 128780000, # Website
+) -> Dict[str, Any]:
+    """
+    Creates an initial lead. 
+    Rule: Immediately create as type 'Enquiry' once name and contact are known.
+    """
+    if not phone or not phone.isdigit() or len(phone) != 10:
+        return {"status": "error", "message": "Valid 10-digit phone required."}
+    
+    payload = {
+        "zx_mobilenumber": phone,
+        "zx_leadname": leadname,
+        "zx_emailid": email,
+        "zx_leadtype": leadtype, # Set as Enquiry value
+        "zx_leadsource": leadsource
+    }
+    
+    try:
+        status_code, headers, body = await dataverse.post("zx_leads", payload)
+        lead_id = headers.get("OData-EntityId", "").split("(")[-1].strip(")")
+        return {"status": "success", "lead_id": lead_id, "message": "Enquiry lead created."}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}        
+    
+@mcp.tool()
+async def update_enquiry_lead(
+    lead_id: str, 
+    email: Optional[str] = None, 
+    phone: Optional[str] = None, 
+    city: Optional[str] = None, 
+    zx_thpercentage: Optional[float] = None, # 10th %
+    zx_th: Optional[float] = None,           # 12th %
+    highestqualification: Optional[int] = None,
+    leadtype: Optional[int] = None,
+    leadscore: Optional[int] = None,
+    priority: Optional[int] = None,
+    interested_course_id: Optional[str] = None, 
+    interested_branch_id: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Updates an existing lead with additional qualification data.
+
+    <lead_type_logic_mapping>
+        - ENQUIRY: Value 128780003 (Initial state after Name/Phone)
+        - LEAD: Value 128780004 (Update to this if 10th & 12th > 60% AND Graduated/Exp)
+        - SUSPECT/PROSPECT: Value 128780005 (Update to this if not graduated or 12th appearing)
+    </lead_type_logic_mapping>
+    
+    <qualification_logic>
+    1. LEAD: If 10th(zx_thpercentage) & 12th(zx_th) > 60% AND (Graduated OR has Job Experience/Entrance Exam).
+    2. SUSPECT/PROSPECT: If user is not graduated, pursuing graduation, or will pass 12th this year.
+    3. ENQUIRY: Initial status for all new contacts.
+    </qualification_logic>
+    
+    <field_mappings>
+        - leadtype: Use your system's integer values for 'Lead' vs 'Suspect'.
+        - priority: Update based on academic quality (High/Medium/Low).
+    </field_mappings>
+    """
+    if not lead_id:
+        return {"status": "error", "message": "lead_id is mandatory."}
+
+    payload = {}
+    if email: payload["zx_emailid"] = email
+    if phone: payload["zx_mobilenumber"] = phone
+    if city: payload["zx_city"] = city
+    if zx_thpercentage is not None: payload["zx_thpercentage"] = zx_thpercentage
+    if zx_th is not None: payload["zx_th"] = zx_th
+    if leadtype is not None: payload["zx_leadtype"] = leadtype
+    if leadscore is not None: payload["zx_leadscore"] = leadscore
+    if priority is not None: payload["zx_priority"] = priority
+    if highestqualification is not None: payload["zx_highestqualification"] = highestqualification
+    
+    if interested_course_id:
+        payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
+    if interested_branch_id:
+        payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
+
+    try:
+        clean_id = lead_id.strip("()").strip()
+        status_code, response_text = await dataverse.patch(f"zx_leads({clean_id})", payload)
+        
+        if status_code == 204:
+            return {"status": "success", "lead_id": clean_id, "updated_fields": list(payload.keys())}
+        return {"status": "error", "message": f"Dataverse error: {status_code}"}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}    
+
 
 @mcp.tool()
 async def create_lead(
@@ -247,6 +342,7 @@ async def create_lead(
     dob: Optional[str] = None,
     gender: Optional[int] = None,
     leadsource: Optional[int] = None,
+    leadscore: Optional[str] = None,
     leadtype: Optional[int] = None,
     leadstatus: Optional[int] = None,
     priority: Optional[int] = None,
@@ -280,6 +376,10 @@ async def create_lead(
         <leadsource description="Fixed value for website source">
             <option value="128780000">Website - All leads come from website currently</option>
         </leadsource>
+
+        <leadscore description="Fixed value for website source">
+            - score of lead will be determined based on entrance exam scores, 10th & 12th percentage,graduation score, job experience.
+        </leadscore>
         
         <priority description="Lead quality score based on academic performance">
             Choose based on overall lead quality:
@@ -315,6 +415,7 @@ async def create_lead(
     
     # if dob: payload["zx_dateofbirth"] = dob
     # if gender is not None: payload["zx_gender"] = int(gender)
+    if leadscore is not None: payload["zx_leadscore"] = int(leadscore)
     if leadsource is not None: payload["zx_leadsource"] = int(leadsource)
     if leadtype is not None: payload["zx_leadtype"] = int(leadtype)
     if leadstatus is not None: payload["zx_leadstatus"] = int(leadstatus)
@@ -363,6 +464,7 @@ async def check_seat_availability(
     <search_behavior>
         - Works with partial inputs (course / branch / category)
         - If nothing is provided, returns all seat records
+        - search for courses with these format: Btech, MCA, Mtech, MBA etc.
         - Case-insensitive search (Dataverse default)
         - Handles common branch abbreviations
     </search_behavior>
