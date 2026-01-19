@@ -80,7 +80,7 @@ class HandleToolErrors(AgentMiddleware):
 
 
 async def get_or_create_agent():
-    """Create agent singleton with middleware"""
+    """Create agent singleton with middleware and timeout protection"""
     global _agent_instance, _agent_state
 
     if _agent_instance is not None:
@@ -90,39 +90,47 @@ async def get_or_create_agent():
         if _agent_instance is None:
             logger.info("Creating agent singleton (first time only)...")
 
-            # Fetch tools once from MCP
-            client = await mcpserver()
-            tools = await client.get_tools()
+            try:
+                # Fetch tools once from MCP with timeout protection
+                client = await asyncio.wait_for(mcpserver(), timeout=30.0)
+                tools = await asyncio.wait_for(client.get_tools(), timeout=30.0)
 
-            # Select only approved tools
-            selected_tool_names = [
-                "update_lead", "check_lead", "create_lead", "send_email", "get_knowledge_base", "check_seat_availability"
-            ]
-            selected_tools = [
-                tool for tool in tools
-                if tool.name in selected_tool_names
-            ]
+                # Select only approved tools
+                selected_tool_names = [
+                    "update_lead", "check_lead", "create_lead", "send_email", "get_knowledge_base", "check_seat_availability"
+                ]
+                selected_tools = [
+                    tool for tool in tools
+                    if tool.name in selected_tool_names
+                ]
 
-            # Fetch base prompt once and cache in AgentState
-            prompt_response = await client.get_prompt(
-                server_name="DB_MCP",
-                prompt_name="get_prompt",
-                arguments={"prompt_id": "Prompt-1"}
-            )
-            _agent_state.prompt = prompt_response[0].content
+                # Fetch base prompt once and cache in AgentState with timeout
+                prompt_response = await asyncio.wait_for(
+                    client.get_prompt(
+                        server_name="DB_MCP",
+                        prompt_name="get_prompt",
+                        arguments={"prompt_id": "Prompt-1"}
+                    ),
+                    timeout=30.0
+                )
+                _agent_state.prompt = prompt_response[0].content
 
-            _agent_instance = create_agent(
-                model=llm,
-                tools=selected_tools,
-                system_prompt=_agent_state.prompt,
-                middleware=[
-                    InjectRedisContext(),
-                    HandleToolErrors()
-                ],
-                context_schema=AgentContext
-            )
+                _agent_instance = create_agent(
+                    model=llm,
+                    tools=selected_tools,
+                    system_prompt=_agent_state.prompt,
+                    middleware=[
+                        InjectRedisContext(),
+                        HandleToolErrors()
+                    ],
+                    context_schema=AgentContext
+                )
 
-            logger.info("Agent singleton created with middleware")
+                logger.info("Agent singleton created with middleware")
+
+            except asyncio.TimeoutError:
+                logger.error("⏰ MCP server initialization timed out (30s)")
+                raise RuntimeError("MCP server took too long to respond. Please try again.")
 
     return _agent_instance
 
@@ -154,98 +162,117 @@ async def process_query(query: str, session_id: str):
     full_response = ""
     usage_metadata = None
 
-    async for token, metadata in agent.astream(
-        {"messages": [{"role": "user", "content": query}]},
-        context={"session_id": session_id},  # Passed to middleware
-        stream_mode="messages"
-    ):
-        # Only accumulate content from AIMessage
-        if isinstance(token, AIMessage):
-            if token.content:
-                if isinstance(token.content, str):
-                    full_response += token.content
-                    yield {
-                        "type": "token",
-                        "content": token.content,
-                        "node": metadata.get('langgraph_node', 'model') if metadata else 'model'
-                    }
+    try:
+        async for token, metadata in agent.astream(
+            {"messages": [{"role": "user", "content": query}]},
+            context={"session_id": session_id},  # Passed to middleware
+            stream_mode="messages"
+        ):
+            # Only accumulate content from AIMessage
+            if isinstance(token, AIMessage):
+                if token.content:
+                    if isinstance(token.content, str):
+                        full_response += token.content
+                        yield {
+                            "type": "token",
+                            "content": token.content,
+                            "node": metadata.get('langgraph_node', 'model') if metadata else 'model'
+                        }
 
-            # Capture usage stats from AIMessage ONLY
-            if token.usage_metadata:
-                usage_metadata = token.usage_metadata
+                # Capture usage stats from AIMessage ONLY
+                if token.usage_metadata:
+                    usage_metadata = token.usage_metadata
 
-        elif isinstance(token, ToolMessage):
-            if token.name in ["check_lead", "create_lead"]:
-                try:
-                    # Parse tool content for lead tracking
-                    logger.debug(f"Raw tool content type: {type(token.content)}")
-                    logger.debug(f"Raw tool content value: {token.content}")
+            elif isinstance(token, ToolMessage):
+                if token.name in ["check_lead", "create_lead"]:
+                    try:
+                        # Parse tool content for lead tracking
+                        logger.debug(f"Raw tool content type: {type(token.content)}")
+                        logger.debug(f"Raw tool content value: {token.content}")
 
-                    data = token.content
-                    
-                    # 2. Handle if it's a JSON string
-                    if isinstance(data, str):
-                        try:
-                            data = json.loads(data)
-                        except json.JSONDecodeError:
-                            pass # Keep as string if not JSON
+                        data = token.content
+                        
+                        # 2. Handle if it's a JSON string
+                        if isinstance(data, str):
+                            try:
+                                data = json.loads(data)
+                            except json.JSONDecodeError:
+                                pass # Keep as string if not JSON
 
-                    # 3. Handle if it's a list (Standard MCP format)
-                    # MCP results often come as: [TextContent(type='text', text='{"status": "success", ...}')]
-                    if isinstance(data, list) and len(data) > 0:
-                        item = data[0]
-                        # Check if it has a 'text' attribute (Pydantic model) or 'text' key (dict)
-                        if hasattr(item, 'text'):
-                            data = json.loads(item.text)
-                        elif isinstance(item, dict) and 'text' in item:
-                            data = json.loads(item['text'])
+                        # 3. Handle if it's a list (Standard MCP format)
+                        # MCP results often come as: [TextContent(type='text', text='{"status": "success", ...}')]
+                        if isinstance(data, list) and len(data) > 0:
+                            item = data[0]
+                            # Check if it has a 'text' attribute (Pydantic model) or 'text' key (dict)
+                            if hasattr(item, 'text'):
+                                data = json.loads(item.text)
+                            elif isinstance(item, dict) and 'text' in item:
+                                data = json.loads(item['text'])
+                            else:
+                                data = item
+
+                        # 4. Check for success and capture variable
+                        if isinstance(data, dict) and data.get("status") == "success":
+                            l_id = data.get("lead_id")
+                            if l_id:
+                                # Save lead_id to Redis
+                                message_manager.set_lead_id(l_id)
+                                logger.info(f"[LEAD TRACKING] Successfully captured Lead ID: {l_id}")
+                            else:
+                                logger.warning("[LEAD TRACKING] Success returned but lead_id missing in data")
                         else:
-                            data = item
+                            logger.info(f"[LEAD TRACKING] No lead linked. Tool returned: {data}")
 
-                    # 4. Check for success and capture variable
-                    if isinstance(data, dict) and data.get("status") == "success":
-                        l_id = data.get("lead_id")
-                        if l_id:
-                            # Save lead_id to Redis
-                            message_manager.set_lead_id(l_id)
-                            logger.info(f"[LEAD TRACKING] Successfully captured Lead ID: {l_id}")
+                    except Exception as e:
+                        logger.error(f"[LEAD TRACKING] Critical error parsing output: {e}")
+
+                # Emit tool results for UI visibility
+                # Serialize properly as JSON to avoid Python single-quote issues
+                tool_content = token.content
+                if isinstance(tool_content, list):
+                    # Convert list of dicts to proper JSON array
+                    serialized_items = []
+                    for item in tool_content:
+                        if hasattr(item, 'model_dump'):
+                            # Pydantic model - convert to dict
+                            serialized_items.append(item.model_dump())
+                        elif hasattr(item, '__dict__'):
+                            # Object with __dict__
+                            serialized_items.append(vars(item))
+                        elif isinstance(item, dict):
+                            serialized_items.append(item)
                         else:
-                            logger.warning("[LEAD TRACKING] Success returned but lead_id missing in data")
-                    else:
-                        logger.info(f"[LEAD TRACKING] No lead linked. Tool returned: {data}")
+                            serialized_items.append(str(item))
+                    tool_content = json.dumps(serialized_items)
+                elif isinstance(tool_content, dict):
+                    tool_content = json.dumps(tool_content)
+                elif not isinstance(tool_content, str):
+                    tool_content = str(tool_content)
 
-                except Exception as e:
-                    logger.error(f"[LEAD TRACKING] Critical error parsing output: {e}")
+                yield {
+                    "type": "tool_result",
+                    "tool_name": token.name or "unknown",
+                    "content": tool_content,
+                    "node": metadata.get('langgraph_node', 'tools') if metadata else 'tools'
+                }
 
-            # Emit tool results for UI visibility
-            # Serialize properly as JSON to avoid Python single-quote issues
-            tool_content = token.content
-            if isinstance(tool_content, list):
-                # Convert list of dicts to proper JSON array
-                serialized_items = []
-                for item in tool_content:
-                    if hasattr(item, 'model_dump'):
-                        # Pydantic model - convert to dict
-                        serialized_items.append(item.model_dump())
-                    elif hasattr(item, '__dict__'):
-                        # Object with __dict__
-                        serialized_items.append(vars(item))
-                    elif isinstance(item, dict):
-                        serialized_items.append(item)
-                    else:
-                        serialized_items.append(str(item))
-                tool_content = json.dumps(serialized_items)
-            elif isinstance(tool_content, dict):
-                tool_content = json.dumps(tool_content)
-            elif not isinstance(tool_content, str):
-                tool_content = str(tool_content)
+    except asyncio.CancelledError:
+        logger.warning(f"⚠️ Stream cancelled for session {session_id} - client likely disconnected")
+        # Save partial response if any
+        if full_response:
+            await message_manager.add_message(
+                "assistant",
+                full_response + " [Response interrupted]",
+                input_tokens=0,
+                output_tokens=0
+            )
+        return  # Exit gracefully without re-raising
 
-            yield {
-                "type": "tool_result",
-                "tool_name": token.name or "unknown",
-                "content": tool_content,
-                "node": metadata.get('langgraph_node', 'tools') if metadata else 'tools'
-            }
+    except Exception as e:
+        logger.error(f"❌ Streaming error for session {session_id}: {e}")
+        yield {"type": "error", "error": str(e)}
+        return
+
     # Save assistant response with exact token counts
     input_tokens = usage_metadata.get("input_tokens", 0) if usage_metadata else 0
     output_tokens = usage_metadata.get("output_tokens", 0) if usage_metadata else 0

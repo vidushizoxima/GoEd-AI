@@ -176,7 +176,8 @@ async def chat(request: ChatRequest):
             logger.warning(
                 f"⚠️ Client disconnected during stream | session={request.session_id}"
             )
-            raise  # REQUIRED
+            # Don't re-raise - exit gracefully
+            return
 
         except Exception as e:
             logger.error(
