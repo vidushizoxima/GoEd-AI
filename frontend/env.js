@@ -12,7 +12,7 @@
  */
 
 window.CHATBOT_ENV = {
-    // Backend API URL - Change this for different environments
+    // Backend API URL - Injected by GitHub Actions from secrets.CHATBOT_API_URL
     API_URL: 'http://localhost:8000',
 
     // Session Configuration

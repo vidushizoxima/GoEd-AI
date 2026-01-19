@@ -43,6 +43,14 @@ jobs:
       with:
         node-version: '20'
     
+    - name: Inject API URL from secrets
+      run: |
+        # Replace API_URL in env.js with value from GitHub secrets
+        cd frontend
+        sed -i "s|API_URL:.*|API_URL: '${{ secrets.CHATBOT_API_URL }}',|g" env.js
+        echo "🔧 Injected API URL: ${{ secrets.CHATBOT_API_URL }}"
+        cat env.js | grep API_URL
+    
     - name: Build widget bundle
       run: |
         cd frontend
