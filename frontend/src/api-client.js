@@ -30,6 +30,10 @@ class APIClient {
     async sendMessage(query, sessionId, callbacks) {
         const { onToken, onToolResult, onComplete, onError } = callbacks;
 
+        // 60 second timeout to prevent browser from randomly aborting
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 60000);
+
         try {
             const response = await fetch(`${this.baseUrl}/chat`, {
                 method: 'POST',
@@ -39,8 +43,11 @@ class APIClient {
                 body: JSON.stringify({
                     query: query,
                     session_id: sessionId
-                })
+                }),
+                signal: controller.signal
             });
+
+            clearTimeout(timeoutId);  // Clear timeout on successful response
 
             if (!response.ok) {
                 throw new Error(`HTTP error! status: ${response.status}`);
