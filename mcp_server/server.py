@@ -238,16 +238,14 @@ async def send_email(to_email: str, subject: str, html_body: str) -> str:
 
 @mcp.tool()
 async def create_enquiry_lead(
-    phone: str,
+    phone: Optional[str],
     leadname: str,
     email: Optional[str] = None,
-    # Standard choice fields
-    leadtype: int = 128780003, # Defaulting to Enquiry/Student context
-    leadsource: int = 128780000, # Website
+    leadtype: int = 128780003, 
+    leadsource: int = 128780000, 
 ) -> Dict[str, Any]:
     """
-    Creates an initial lead. 
-    Rule: Immediately create as type 'Enquiry' once name and contact are known.
+    Creates an initial lead as 'Enquiry' Always call this tool after calling check lead tool. If lead not found, then create this enquiry lead after bot responds to check lead tool.
     """
     if not phone or not phone.isdigit() or len(phone) != 10:
         return {"status": "error", "message": "Valid 10-digit phone required."}
@@ -256,16 +254,27 @@ async def create_enquiry_lead(
         "zx_mobilenumber": phone,
         "zx_leadname": leadname,
         "zx_emailid": email,
-        "zx_leadtype": leadtype, # Set as Enquiry value
+        "zx_leadtype": leadtype,
         "zx_leadsource": leadsource
     }
     
     try:
         status_code, headers, body = await dataverse.post("zx_leads", payload)
-        lead_id = headers.get("OData-EntityId", "").split("(")[-1].strip(")")
-        return {"status": "success", "lead_id": lead_id, "message": "Enquiry lead created."}
+        
+        # Robust ID Extraction
+        entity_id = headers.get("OData-EntityId") or headers.get("odata-entityid") or headers.get("Location")
+        lead_id = ""
+        if entity_id and "(" in entity_id:
+            lead_id = entity_id.split("(")[-1].strip(")")
+
+        return {
+            "status": "success", 
+            "lead_id": lead_id, 
+            "message": "Enquiry lead created."
+        }
     except Exception as e:
-        return {"status": "error", "message": str(e)}        
+        logger.error(f"Create enquiry lead failed: {str(e)}")
+        return {"status": "error", "message": str(e)}      
     
 @mcp.tool()
 async def update_enquiry_lead(
@@ -273,8 +282,8 @@ async def update_enquiry_lead(
     email: Optional[str] = None, 
     phone: Optional[str] = None, 
     city: Optional[str] = None, 
-    zx_thpercentage: Optional[float] = None, # 10th %
-    zx_th: Optional[float] = None,           # 12th %
+    zx_thpercentage: Optional[int] = None, # 10th %
+    zx_th: Optional[int] = None,           # 12th %   
     highestqualification: Optional[int] = None,
     leadtype: Optional[int] = None,
     leadscore: Optional[int] = None,
@@ -283,7 +292,7 @@ async def update_enquiry_lead(
     interested_branch_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Updates an existing lead with additional qualification data.
+    updates an existing lead with additional qualification data. Always call this tool after collecting relevant information.
 
     <lead_type_logic_mapping>
         - ENQUIRY: Value 128780003 (Initial state after Name/Phone)
@@ -300,66 +309,8 @@ async def update_enquiry_lead(
     <field_mappings>
         - leadtype: Use your system's integer values for 'Lead' vs 'Suspect'.
         - priority: Update based on academic quality (High/Medium/Low).
-    </field_mappings>
-    """
-    if not lead_id:
-        return {"status": "error", "message": "lead_id is mandatory."}
 
-    payload = {}
-    if email: payload["zx_emailid"] = email
-    if phone: payload["zx_mobilenumber"] = phone
-    if city: payload["zx_city"] = city
-    if zx_thpercentage is not None: payload["zx_thpercentage"] = zx_thpercentage
-    if zx_th is not None: payload["zx_th"] = zx_th
-    if leadtype is not None: payload["zx_leadtype"] = leadtype
-    if leadscore is not None: payload["zx_leadscore"] = leadscore
-    if priority is not None: payload["zx_priority"] = priority
-    if highestqualification is not None: payload["zx_highestqualification"] = highestqualification
-    
-    if interested_course_id:
-        payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
-    if interested_branch_id:
-        payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
-
-    try:
-        clean_id = lead_id.strip("()").strip()
-        status_code, response_text = await dataverse.patch(f"zx_leads({clean_id})", payload)
-        
-        if status_code == 204:
-            return {"status": "success", "lead_id": clean_id, "updated_fields": list(payload.keys())}
-        return {"status": "error", "message": f"Dataverse error: {status_code}"}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}    
-
-
-@mcp.tool()
-async def create_lead(
-    phone: str,
-    leadname: Optional[str] = None,
-    email: Optional[str] = None,
-    city: Optional[str] = None,
-    pincode: Optional[str] = None,
-    dob: Optional[str] = None,
-    gender: Optional[int] = None,
-    leadsource: Optional[int] = None,
-    leadscore: Optional[str] = None,
-    leadtype: Optional[int] = None,
-    leadstatus: Optional[int] = None,
-    priority: Optional[int] = None,
-    highestqualification: Optional[int] = None,
-    interested_course_id: Optional[str] = None,
-    interested_branch_id: Optional[str] = None
-) -> Dict[str, Any]:
-    """
-    Creates a lead in Dataverse after collecting relevant information from conversation.
-    
-    <required_fields>
-        - phone: 10-digit mobile number (mandatory)
-        - leadname: Full name of the lead
-    </required_fields>
-    
-    <field_mappings>
-        <highestqualification description="Educational level of the lead">
+         <highestqualification description="Educational level of the lead">
             <option value="128780000">12th - High school completed</option>
             <option value="128780001">Diploma - Vocational diploma</option>
             <option value="128780002">Graduation - Bachelor's degree</option>
@@ -388,69 +339,156 @@ async def create_lead(
             <option value="128780002">Low Priority - Average/below scores (below 70%), unclear background or goals</option>
         </priority>
     </field_mappings>
-    
-    <instructions>
-        - Infer highestqualification and leadtype from conversation context
-        - Always set leadsource to 128780000 (website)
-        - Evaluate priority based on academic performance, entrance scores, work experience, and career clarity
-        - Send numeric values without commas (e.g., 1287880000)
-        - Call this tool once sufficient information is gathered
-    </instructions>
     """
-    logger.info(f"Creating lead with phone: {phone}")
-    
-    if not phone or not phone.isdigit() or len(phone) != 10:
-        return {
-            "status": "error",
-            "message": "Phone number is mandatory and must be exactly 10 digits."
-        }
-    
-    payload = {
-        "zx_mobilenumber": phone,
-        "zx_leadname": leadname,
-        "zx_emailid": email,
-        "zx_city": city,
-        "zx_pincode": pincode
-    }
-    
-    # if dob: payload["zx_dateofbirth"] = dob
-    # if gender is not None: payload["zx_gender"] = int(gender)
-    if leadscore is not None: payload["zx_leadscore"] = int(leadscore)
-    if leadsource is not None: payload["zx_leadsource"] = int(leadsource)
+    if not lead_id:
+        return {"status": "error", "message": "lead_id is mandatory."}
+
+    payload = {}
+    if email: payload["zx_emailid"] = email
+    if phone: payload["zx_mobilenumber"] = phone
+    if city: payload["zx_city"] = city
+    if zx_thpercentage is not None: payload["zx_thpercentage"] = int(zx_thpercentage)
+    if zx_th is not None: payload["zx_th"] = int(zx_th)
     if leadtype is not None: payload["zx_leadtype"] = int(leadtype)
-    if leadstatus is not None: payload["zx_leadstatus"] = int(leadstatus)
+    if leadscore is not None: payload["zx_leadscore"] = int(leadscore)
     if priority is not None: payload["zx_priority"] = int(priority)
     if highestqualification is not None: payload["zx_highestqualification"] = int(highestqualification)
     
-    # if interested_course_id:
-    #     payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
-    # if interested_branch_id:
-    #     payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
-   
-    payload = {k: v for k, v in payload.items() if v is not None}
-    
+    if interested_course_id:
+        payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
+    if interested_branch_id:
+        payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
+
     try:
-        status_code, headers, body = await dataverse.post("zx_leads", payload)
-        if status_code not in (201, 204):
-            return {
-                "status": "error",
-                "message": f"Dataverse error {status_code}",
-                "details": body
-            }
+        clean_id = lead_id.strip("()").strip()
+        status_code, response_text = await dataverse.patch(f"zx_leads({clean_id})", payload)
         
-        lead_id = headers.get("OData-EntityId") or headers.get("odata-entityid")
-        if lead_id:
-            lead_id = lead_id.split("(")[-1].strip(")")
-        
-        return {
-            "status": "success",
-            "message": "Lead created successfully",
-            "lead_id": lead_id,
-            "created_at": time.time()
-        }
+        if status_code == 204:
+            return {"status": "success", "lead_id": clean_id, "updated_fields": list(payload.keys())}
+        return {"status": "error", "message": f"Dataverse error: {status_code}"}
     except Exception as e:
-        logger.error(f"Create lead failed: {str(e)}")
-        return {"status": "error", "message": str(e)}
+        return {"status": "error", "message": str(e)}    
+
+
+# @mcp.tool()
+# async def create_lead(
+#     phone: str,
+#     leadname: Optional[str] = None,
+#     email: Optional[str] = None,
+#     city: Optional[str] = None,
+#     pincode: Optional[str] = None,
+#     dob: Optional[str] = None,
+#     gender: Optional[int] = None,
+#     leadsource: Optional[int] = None,
+#     leadscore: Optional[str] = None,
+#     leadtype: Optional[int] = None,
+#     leadstatus: Optional[int] = None,
+#     priority: Optional[int] = None,
+#     highestqualification: Optional[int] = None,
+#     interested_course_id: Optional[str] = None,
+#     interested_branch_id: Optional[str] = None
+# ) -> Dict[str, Any]:
+#     """
+#     Creates a lead in Dataverse after collecting relevant information from conversation.
+    
+#     <required_fields>
+#         - phone: 10-digit mobile number (mandatory)
+#         - leadname: Full name of the lead
+#     </required_fields>
+    
+#     <field_mappings>
+#         <highestqualification description="Educational level of the lead">
+#             <option value="128780000">12th - High school completed</option>
+#             <option value="128780001">Diploma - Vocational diploma</option>
+#             <option value="128780002">Graduation - Bachelor's degree</option>
+#             <option value="128780003">Post Graduation - Master's or higher</option>
+#             <option value="128780004">Other - Any other qualification</option>
+#         </highestqualification>
+        
+#         <leadtype description="Category of the lead">
+#             <option value="128780000">Student - Current student or recent graduate</option>
+#             <option value="128780001">Parent - Guardian inquiring for child</option>
+#             <option value="128780002">Working Professional - Employed individual seeking courses</option>
+#         </leadtype>
+        
+#         <leadsource description="Fixed value for website source">
+#             <option value="128780000">Website - All leads come from website currently</option>
+#         </leadsource>
+
+#         <leadscore description="Fixed value for website source">
+#             - score of lead will be determined based on entrance exam scores, 10th & 12th percentage,graduation score, job experience.
+#         </leadscore>
+        
+#         <priority description="Lead quality score based on academic performance">
+#             Choose based on overall lead quality:
+#             <option value="128780000">High Priority - Excellent scores (90%+), top entrance ranks, clear goals, relevant experience</option>
+#             <option value="128780001">Medium Priority - Good scores (70-89%), decent entrance results, some clarity</option>
+#             <option value="128780002">Low Priority - Average/below scores (below 70%), unclear background or goals</option>
+#         </priority>
+#     </field_mappings>
+    
+#     <instructions>
+#         - Infer highestqualification and leadtype from conversation context
+#         - Always set leadsource to 128780000 (website)
+#         - Evaluate priority based on academic performance, entrance scores, work experience, and career clarity
+#         - Send numeric values without commas (e.g., 1287880000)
+#         - Call this tool once sufficient information is gathered
+#     </instructions>
+#     """
+#     logger.info(f"Creating lead with phone: {phone}")
+    
+#     if not phone or not phone.isdigit() or len(phone) != 10:
+#         return {
+#             "status": "error",
+#             "message": "Phone number is mandatory and must be exactly 10 digits."
+#         }
+    
+#     payload = {
+#         "zx_mobilenumber": phone,
+#         "zx_leadname": leadname,
+#         "zx_emailid": email,
+#         "zx_city": city,
+#         "zx_pincode": pincode
+#     }
+    
+#     # if dob: payload["zx_dateofbirth"] = dob
+#     # if gender is not None: payload["zx_gender"] = int(gender)
+#     if leadscore is not None: payload["zx_leadscore"] = int(leadscore)
+#     if leadsource is not None: payload["zx_leadsource"] = int(leadsource)
+#     if leadtype is not None: payload["zx_leadtype"] = int(leadtype)
+#     if leadstatus is not None: payload["zx_leadstatus"] = int(leadstatus)
+#     if priority is not None: payload["zx_priority"] = int(priority)
+#     if highestqualification is not None: payload["zx_highestqualification"] = int(highestqualification)
+    
+#     # if interested_course_id:
+#     #     payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
+#     # if interested_branch_id:
+#     #     payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
+   
+#     payload = {k: v for k, v in payload.items() if v is not None}
+    
+#     try:
+#         status_code, headers, body = await dataverse.post("zx_leads", payload)
+#         if status_code not in (201, 204):
+#             return {
+#                 "status": "error",
+#                 "message": f"Dataverse error {status_code}",
+#                 "details": body
+#             }
+        
+#         lead_id = headers.get("OData-EntityId") or headers.get("odata-entityid")
+#         if lead_id:
+#             lead_id = lead_id.split("(")[-1].strip(")")
+        
+#         return {
+#             "status": "success",
+#             "message": "Lead created successfully",
+#             "lead_id": lead_id,
+#             "created_at": time.time()
+#         }
+#     except Exception as e:
+#         logger.error(f"Create lead failed: {str(e)}")
+#         return {"status": "error", "message": str(e)}
 
 @mcp.tool()
 async def check_seat_availability(
