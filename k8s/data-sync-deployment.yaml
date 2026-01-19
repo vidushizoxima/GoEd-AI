@@ -7,10 +7,7 @@ metadata:
 spec:
   replicas: 1
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxUnavailable: 0
-      maxSurge: 1
+    type: Recreate  # Avoids needing double resources during updates
   selector:
     matchLabels:
       app: data-sync-worker
@@ -29,11 +26,11 @@ spec:
             name: data-sync-secrets
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: "160Mi"  # Sized for 40-50 users
+            cpu: "40m"
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: "384Mi"
+            cpu: "250m"
         # Process-based liveness probe (no HTTP server)
         livenessProbe:
           exec:

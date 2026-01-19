@@ -7,10 +7,7 @@ metadata:
 spec:
   replicas: 1
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxUnavailable: 0
-      maxSurge: 1
+    type: Recreate  # Avoids needing double resources during updates
   selector:
     matchLabels:
       app: mcp-server
@@ -31,11 +28,11 @@ spec:
             name: mcp-secrets
         resources:
           requests:
-            memory: "256Mi"
-            cpu: "100m"
+            memory: "192Mi"  # Sized for 40-50 users
+            cpu: "75m"
           limits:
-            memory: "512Mi"
-            cpu: "500m"
+            memory: "448Mi"
+            cpu: "350m"
         readinessProbe:
           httpGet:
             path: /education/health
