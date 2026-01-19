@@ -5,10 +5,19 @@ metadata:
   annotations:
     nginx.ingress.kubernetes.io/rewrite-target: /$2
     nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    # TLS/SSL with Let's Encrypt
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
 spec:
   ingressClassName: nginx
+  # TLS Configuration
+  tls:
+  - hosts:
+    - zox-edu-ai.southindia.cloudapp.azure.com
+    secretName: zox-edu-ai-tls
   rules:
-  - http:
+  - host: zox-edu-ai.southindia.cloudapp.azure.com
+    http:
       paths:
       - path: /mcp(/|$)(.*)
         pathType: ImplementationSpecific
