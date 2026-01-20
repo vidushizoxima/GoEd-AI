@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 import json
@@ -12,6 +12,15 @@ from datetime import datetime, timezone
  
 from agent import process_query
 from client.memory_manager import RedisMessageManager, RedisConnectionPool
+from client.whatsapp_connection import (
+    verify_webhook,
+    parse_webhook_payload,
+    get_session_id,
+    get_lead_id_from_phone,
+    mark_as_read,
+    send_whatsapp_message,
+    get_previous_summary_from_redis
+)
  
 # Setup logging
 logging.basicConfig(level=logging.INFO)
@@ -273,6 +282,117 @@ async def clear_session(session_id: str):
         raise HTTPException(status_code=500, detail=str(e))
  
  
+# ==================== WHATSAPP ENDPOINTS ====================
+
+@app.get("/whatsapp")
+async def whatsapp_verify(request: Request):
+    """
+    WhatsApp webhook verification endpoint.
+    Meta calls this once when you register the webhook URL.
+    """
+    mode = request.query_params.get("hub.mode")
+    token = request.query_params.get("hub.verify_token")
+    challenge = request.query_params.get("hub.challenge")
+    
+    success, response = verify_webhook(mode, token, challenge)
+    
+    if success:
+        logger.info(f"✅ WhatsApp webhook verified, returning challenge")
+        return int(response)  # Must return challenge as integer
+    
+    logger.warning(f"❌ WhatsApp webhook verification failed")
+    raise HTTPException(status_code=403, detail=response)
+
+
+@app.post("/whatsapp")
+async def whatsapp_webhook(request: Request):
+    """
+    Handle incoming WhatsApp messages.
+    Flow: Parse → Mark Read → Initialize Session → Process → Reply
+    """
+    try:
+        body = await request.json()
+        
+        # Parse incoming message
+        parsed = parse_webhook_payload(body)
+        
+        if not parsed:
+            # Not a text message or invalid payload - acknowledge anyway
+            return {"status": "ok"}
+        
+        phone = parsed["phone"]
+        message_text = parsed["message"]
+        message_id = parsed["message_id"]
+        profile_name = parsed["profile_name"]
+        
+        logger.info(f"📩 WhatsApp from {phone} ({profile_name}): {message_text[:50]}...")
+        
+        # Mark message as read (shows ✓✓)
+        await mark_as_read(message_id)
+        
+        # Get session ID (date-based)
+        session_id = get_session_id(phone)
+        
+        # Initialize session
+        try:
+            manager = RedisMessageManager(session_id)
+            
+            # Store user info (auto-captured from WhatsApp - no form needed!)
+            lead_id_key = f"lead_id:{session_id}"
+            if not manager.redis.exists(lead_id_key):
+                lead_id = get_lead_id_from_phone(phone)
+                manager.redis.set(lead_id_key, lead_id)
+                
+                # Store WhatsApp user info
+                manager.redis.hset(f"user_info:{session_id}", mapping={
+                    "phone": phone,
+                    "name": profile_name or "WhatsApp User",
+                    "source": "whatsapp",
+                    "lead_id": lead_id
+                })
+                logger.info(f"🔗 Created WhatsApp lead: {lead_id} ({profile_name})")
+                
+                # Check for previous day's context
+                previous_summary = get_previous_summary_from_redis(phone, manager.redis)
+                if previous_summary:
+                    # Store as initial context for today's session
+                    manager.redis.set(f"previous_context:{session_id}", previous_summary)
+                    logger.info(f"📜 Loaded previous day's context for {phone}")
+            
+            # Update activity timestamp
+            now = datetime.now(timezone.utc).isoformat()
+            manager.redis.set(f"last_activity:{session_id}", now)
+            manager.redis.set(f"session_initialized:{session_id}", "true")
+            
+        except Exception as e:
+            logger.warning(f"Could not initialize WhatsApp session: {e}")
+        
+        # Get complete response from agent (non-streaming for WhatsApp)
+        full_response = ""
+        try:
+            async for chunk in process_query(message_text, session_id):
+                # Agent yields type: "token" for text content
+                if chunk.get("type") == "token":
+                    full_response += chunk.get("content", "")
+                    
+        except Exception as e:
+            logger.error(f"Agent error for WhatsApp: {e}", exc_info=True)
+            full_response = "Sorry, I encountered an error processing your request. Please try again."
+        
+        # Send response if we have one
+        if full_response.strip():
+            await send_whatsapp_message(phone, full_response)
+        else:
+            await send_whatsapp_message(phone, "I couldn't generate a response. Please try again.")
+        
+        return {"status": "ok"}
+        
+    except Exception as e:
+        logger.error(f"WhatsApp webhook error: {e}", exc_info=True)
+        # Always return 200 to Meta to prevent retries
+        return {"status": "error", "message": str(e)}
+
+
 # ==================== SERVER ====================
  
 if __name__ == "__main__":
