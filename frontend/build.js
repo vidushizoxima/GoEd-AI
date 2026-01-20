@@ -12,8 +12,9 @@ const path = require('path');
 // Build output directory
 const BUILD_DIR = path.join(__dirname, 'build');
 
-// Source files in dependency order
+// Source files in dependency order (env.js MUST be first!)
 const JS_FILES = [
+    'env.js',  // Sets window.CHATBOT_ENV - must be first!
     'src/config.js',
     'src/debug-logger.js',
     'src/session-manager.js',
