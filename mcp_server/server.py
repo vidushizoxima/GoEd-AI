@@ -246,8 +246,20 @@ async def create_enquiry_lead(
     leadsource: int = 128780000, # Website
 ) -> Dict[str, Any]:
     """
-    Creates an initial lead. 
-    Rule: Immediately create as type 'Enquiry' once name and contact are known.
+    Creates an initial ENQUIRY lead with basic contact information.
+    
+    **When to call:**
+    - After getting Name + Phone/Email from a NEW user (check_lead returned not_found)
+    - This creates a basic lead record
+    
+    **What it does:**
+    - Creates lead with type = ENQUIRY (128780003)
+    - Returns lead_id for future updates
+    
+    **Next step:**
+    - Save the lead_id
+    - Collect profiling information (10th%, 12th%, etc.)
+    - Call update_enquiry_lead with all collected info
     """
     if not phone or not phone.isdigit() or len(phone) != 10:
         return {"status": "error", "message": "Valid 10-digit phone required."}
@@ -283,7 +295,48 @@ async def update_enquiry_lead(
     interested_branch_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Updates an existing lead with additional qualification data.
+    Updates an ENQUIRY lead with profile information and upgrades lead type.
+    
+    **When to call:**
+    - AFTER collecting ALL profiling information (10th%, 12th%, stream, exams, etc.)
+    - Uses the lead_id from create_enquiry_lead
+    
+    **What it does:**
+    - Updates lead with academic info
+    - Automatically upgrades lead type:
+      * LEAD (128780004) if 10th & 12th > 60% AND graduated
+      * SUSPECT/PROSPECT (128780005) if not graduated or 12th appearing
+
+        <field_mappings>
+        <highestqualification description="Educational level of the lead">
+            <option value="128780000">12th - High school completed</option>
+            <option value="128780001">Diploma - Vocational diploma</option>
+            <option value="128780002">Graduation - Bachelor's degree</option>
+            <option value="128780003">Post Graduation - Master's or higher</option>
+            <option value="128780004">Other - Any other qualification</option>
+        </highestqualification>
+        
+        <leadtype description="Category of the lead">
+            <option value="128780000">Student - Current student or recent graduate</option>
+            <option value="128780001">Parent - Guardian inquiring for child</option>
+            <option value="128780002">Working Professional - Employed individual seeking courses</option>
+        </leadtype>
+        
+        <leadsource description="Fixed value for website source">
+            <option value="128780000">Website - All leads come from website currently</option>
+        </leadsource>
+
+        <leadscore description="Fixed value for website source">
+            - score of lead will be determined based on entrance exam scores, 10th & 12th percentage,graduation score, job experience.
+        </leadscore>
+        
+        <priority description="Lead quality score based on academic performance">
+            Choose based on overall lead quality:
+            <option value="128780000">High Priority - Excellent scores (90%+), top entrance ranks, clear goals, relevant experience</option>
+            <option value="128780001">Medium Priority - Good scores (70-89%), decent entrance results, some clarity</option>
+            <option value="128780002">Low Priority - Average/below scores (below 70%), unclear background or goals</option>
+        </priority>
+    </field_mappings>  
 
     <lead_type_logic_mapping>
         - ENQUIRY: Value 128780003 (Initial state after Name/Phone)
@@ -296,11 +349,6 @@ async def update_enquiry_lead(
     2. SUSPECT/PROSPECT: If user is not graduated, pursuing graduation, or will pass 12th this year.
     3. ENQUIRY: Initial status for all new contacts.
     </qualification_logic>
-    
-    <field_mappings>
-        - leadtype: Use your system's integer values for 'Lead' vs 'Suspect'.
-        - priority: Update based on academic quality (High/Medium/Low).
-    </field_mappings>
     """
     if not lead_id:
         return {"status": "error", "message": "lead_id is mandatory."}
@@ -332,125 +380,125 @@ async def update_enquiry_lead(
         return {"status": "error", "message": str(e)}    
 
 
-@mcp.tool()
-async def create_lead(
-    phone: str,
-    leadname: Optional[str] = None,
-    email: Optional[str] = None,
-    city: Optional[str] = None,
-    pincode: Optional[str] = None,
-    dob: Optional[str] = None,
-    gender: Optional[int] = None,
-    leadsource: Optional[int] = None,
-    leadscore: Optional[str] = None,
-    leadtype: Optional[int] = None,
-    leadstatus: Optional[int] = None,
-    priority: Optional[int] = None,
-    highestqualification: Optional[int] = None,
-    interested_course_id: Optional[str] = None,
-    interested_branch_id: Optional[str] = None
-) -> Dict[str, Any]:
-    """
-    Creates a lead in Dataverse after collecting relevant information from conversation.
+# @mcp.tool()
+# async def create_lead(
+#     phone: str,
+#     leadname: Optional[str] = None,
+#     email: Optional[str] = None,
+#     city: Optional[str] = None,
+#     pincode: Optional[str] = None,
+#     dob: Optional[str] = None,
+#     gender: Optional[int] = None,
+#     leadsource: Optional[int] = None,
+#     leadscore: Optional[str] = None,
+#     leadtype: Optional[int] = None,
+#     leadstatus: Optional[int] = None,
+#     priority: Optional[int] = None,
+#     highestqualification: Optional[int] = None,
+#     interested_course_id: Optional[str] = None,
+#     interested_branch_id: Optional[str] = None
+# ) -> Dict[str, Any]:
+#     """
+#     Creates a lead in Dataverse after collecting relevant information from conversation.
     
-    <required_fields>
-        - phone: 10-digit mobile number (mandatory)
-        - leadname: Full name of the lead
-    </required_fields>
+#     <required_fields>
+#         - phone: 10-digit mobile number (mandatory)
+#         - leadname: Full name of the lead
+#     </required_fields>
     
-    <field_mappings>
-        <highestqualification description="Educational level of the lead">
-            <option value="128780000">12th - High school completed</option>
-            <option value="128780001">Diploma - Vocational diploma</option>
-            <option value="128780002">Graduation - Bachelor's degree</option>
-            <option value="128780003">Post Graduation - Master's or higher</option>
-            <option value="128780004">Other - Any other qualification</option>
-        </highestqualification>
+#     <field_mappings>
+#         <highestqualification description="Educational level of the lead">
+#             <option value="128780000">12th - High school completed</option>
+#             <option value="128780001">Diploma - Vocational diploma</option>
+#             <option value="128780002">Graduation - Bachelor's degree</option>
+#             <option value="128780003">Post Graduation - Master's or higher</option>
+#             <option value="128780004">Other - Any other qualification</option>
+#         </highestqualification>
         
-        <leadtype description="Category of the lead">
-            <option value="128780000">Student - Current student or recent graduate</option>
-            <option value="128780001">Parent - Guardian inquiring for child</option>
-            <option value="128780002">Working Professional - Employed individual seeking courses</option>
-        </leadtype>
+#         <leadtype description="Category of the lead">
+#             <option value="128780000">Student - Current student or recent graduate</option>
+#             <option value="128780001">Parent - Guardian inquiring for child</option>
+#             <option value="128780002">Working Professional - Employed individual seeking courses</option>
+#         </leadtype>
         
-        <leadsource description="Fixed value for website source">
-            <option value="128780000">Website - All leads come from website currently</option>
-        </leadsource>
+#         <leadsource description="Fixed value for website source">
+#             <option value="128780000">Website - All leads come from website currently</option>
+#         </leadsource>
 
-        <leadscore description="Fixed value for website source">
-            - score of lead will be determined based on entrance exam scores, 10th & 12th percentage,graduation score, job experience.
-        </leadscore>
+#         <leadscore description="Fixed value for website source">
+#             - score of lead will be determined based on entrance exam scores, 10th & 12th percentage,graduation score, job experience.
+#         </leadscore>
         
-        <priority description="Lead quality score based on academic performance">
-            Choose based on overall lead quality:
-            <option value="128780000">High Priority - Excellent scores (90%+), top entrance ranks, clear goals, relevant experience</option>
-            <option value="128780001">Medium Priority - Good scores (70-89%), decent entrance results, some clarity</option>
-            <option value="128780002">Low Priority - Average/below scores (below 70%), unclear background or goals</option>
-        </priority>
-    </field_mappings>
+#         <priority description="Lead quality score based on academic performance">
+#             Choose based on overall lead quality:
+#             <option value="128780000">High Priority - Excellent scores (90%+), top entrance ranks, clear goals, relevant experience</option>
+#             <option value="128780001">Medium Priority - Good scores (70-89%), decent entrance results, some clarity</option>
+#             <option value="128780002">Low Priority - Average/below scores (below 70%), unclear background or goals</option>
+#         </priority>
+#     </field_mappings>
     
-    <instructions>
-        - Infer highestqualification and leadtype from conversation context
-        - Always set leadsource to 128780000 (website)
-        - Evaluate priority based on academic performance, entrance scores, work experience, and career clarity
-        - Send numeric values without commas (e.g., 1287880000)
-        - Call this tool once sufficient information is gathered
-    </instructions>
-    """
-    logger.info(f"Creating lead with phone: {phone}")
+#     <instructions>
+#         - Infer highestqualification and leadtype from conversation context
+#         - Always set leadsource to 128780000 (website)
+#         - Evaluate priority based on academic performance, entrance scores, work experience, and career clarity
+#         - Send numeric values without commas (e.g., 1287880000)
+#         - Call this tool once sufficient information is gathered
+#     </instructions>
+#     """
+#     logger.info(f"Creating lead with phone: {phone}")
     
-    if not phone or not phone.isdigit() or len(phone) != 10:
-        return {
-            "status": "error",
-            "message": "Phone number is mandatory and must be exactly 10 digits."
-        }
+#     if not phone or not phone.isdigit() or len(phone) != 10:
+#         return {
+#             "status": "error",
+#             "message": "Phone number is mandatory and must be exactly 10 digits."
+#         }
     
-    payload = {
-        "zx_mobilenumber": phone,
-        "zx_leadname": leadname,
-        "zx_emailid": email,
-        "zx_city": city,
-        "zx_pincode": pincode
-    }
+#     payload = {
+#         "zx_mobilenumber": phone,
+#         "zx_leadname": leadname,
+#         "zx_emailid": email,
+#         "zx_city": city,
+#         "zx_pincode": pincode
+#     }
     
-    # if dob: payload["zx_dateofbirth"] = dob
-    # if gender is not None: payload["zx_gender"] = int(gender)
-    if leadscore is not None: payload["zx_leadscore"] = int(leadscore)
-    if leadsource is not None: payload["zx_leadsource"] = int(leadsource)
-    if leadtype is not None: payload["zx_leadtype"] = int(leadtype)
-    if leadstatus is not None: payload["zx_leadstatus"] = int(leadstatus)
-    if priority is not None: payload["zx_priority"] = int(priority)
-    if highestqualification is not None: payload["zx_highestqualification"] = int(highestqualification)
+#     # if dob: payload["zx_dateofbirth"] = dob
+#     # if gender is not None: payload["zx_gender"] = int(gender)
+#     if leadscore is not None: payload["zx_leadscore"] = int(leadscore)
+#     if leadsource is not None: payload["zx_leadsource"] = int(leadsource)
+#     if leadtype is not None: payload["zx_leadtype"] = int(leadtype)
+#     if leadstatus is not None: payload["zx_leadstatus"] = int(leadstatus)
+#     if priority is not None: payload["zx_priority"] = int(priority)
+#     if highestqualification is not None: payload["zx_highestqualification"] = int(highestqualification)
     
-    # if interested_course_id:
-    #     payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
-    # if interested_branch_id:
-    #     payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
+#     # if interested_course_id:
+#     #     payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
+#     # if interested_branch_id:
+#     #     payload["zx_InterestedBranch@odata.bind"] = f"/zx_branchs({interested_branch_id})"
    
-    payload = {k: v for k, v in payload.items() if v is not None}
+#     payload = {k: v for k, v in payload.items() if v is not None}
     
-    try:
-        status_code, headers, body = await dataverse.post("zx_leads", payload)
-        if status_code not in (201, 204):
-            return {
-                "status": "error",
-                "message": f"Dataverse error {status_code}",
-                "details": body
-            }
+#     try:
+#         status_code, headers, body = await dataverse.post("zx_leads", payload)
+#         if status_code not in (201, 204):
+#             return {
+#                 "status": "error",
+#                 "message": f"Dataverse error {status_code}",
+#                 "details": body
+#             }
         
-        lead_id = headers.get("OData-EntityId") or headers.get("odata-entityid")
-        if lead_id:
-            lead_id = lead_id.split("(")[-1].strip(")")
+#         lead_id = headers.get("OData-EntityId") or headers.get("odata-entityid")
+#         if lead_id:
+#             lead_id = lead_id.split("(")[-1].strip(")")
         
-        return {
-            "status": "success",
-            "message": "Lead created successfully",
-            "lead_id": lead_id,
-            "created_at": time.time()
-        }
-    except Exception as e:
-        logger.error(f"Create lead failed: {str(e)}")
-        return {"status": "error", "message": str(e)}
+#         return {
+#             "status": "success",
+#             "message": "Lead created successfully",
+#             "lead_id": lead_id,
+#             "created_at": time.time()
+#         }
+#     except Exception as e:
+#         logger.error(f"Create lead failed: {str(e)}")
+#         return {"status": "error", "message": str(e)}
 
 @mcp.tool()
 async def check_seat_availability(
