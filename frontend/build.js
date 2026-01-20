@@ -12,8 +12,9 @@ const path = require('path');
 // Build output directory
 const BUILD_DIR = path.join(__dirname, 'build');
 
-// Source files in dependency order
+// Source files in dependency order (env.js MUST be first!)
 const JS_FILES = [
+    'env.js',  // Sets window.CHATBOT_ENV - must be first!
     'src/config.js',
     'src/debug-logger.js',
     'src/session-manager.js',
@@ -77,20 +78,15 @@ const bundlePath = path.join(BUILD_DIR, 'chatbot-widget.bundle.js');
 fs.writeFileSync(bundlePath, fullBundle, 'utf8');
 console.log(`\n✅ Created: build/chatbot-widget.bundle.js (${(fullBundle.length / 1024).toFixed(1)} KB)`);
 
-// Simple minification (remove comments, extra whitespace)
-console.log('🗜️  Minifying...');
-const minified = fullBundle
-    .replace(/\/\*[\s\S]*?\*\//g, '')           // Remove block comments
-    .replace(/\/\/(?! ====).*$/gm, '')          // Remove line comments (keep section markers)
-    .replace(/^\s*[\r\n]/gm, '')                // Remove empty lines
-    .replace(/\s{2,}/g, ' ')                    // Collapse multiple spaces
-    .trim();
-
+// For now, copy bundle as min.js (use proper minifier like terser for production)
+// The aggressive regex minification was breaking JS syntax
+console.log('📋 Creating min.js (same as bundle, use terser for real minification)...');
 const minPath = path.join(BUILD_DIR, 'chatbot-widget.min.js');
-fs.writeFileSync(minPath, minified, 'utf8');
-console.log(`✅ Created: build/chatbot-widget.min.js (${(minified.length / 1024).toFixed(1)} KB)`);
+fs.writeFileSync(minPath, fullBundle, 'utf8');
+console.log(`✅ Created: build/chatbot-widget.min.js (${(fullBundle.length / 1024).toFixed(1)} KB)`);
 
 console.log('\n🎉 Build complete!\n');
 console.log('Usage:');
 console.log('  <script src="https://your-cdn.com/chatbot-widget.min.js"></script>');
 console.log('  <script>ChatbotWidget.init({ apiUrl: "https://your-api.com" });</script>');
+console.log('\nTip: For production, run: npx terser build/chatbot-widget.bundle.js -o build/chatbot-widget.min.js --compress --mangle');

@@ -4,6 +4,7 @@ FROM nginx:1.25-alpine
 # Copy widget files
 COPY build/chatbot-widget.min.js /usr/share/nginx/html/
 COPY build/chatbot-widget.bundle.js /usr/share/nginx/html/
+COPY test.html /usr/share/nginx/html/
 
 # Copy custom nginx config
 COPY nginx.conf /etc/nginx/conf.d/default.conf
