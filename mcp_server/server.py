@@ -238,14 +238,28 @@ async def send_email(to_email: str, subject: str, html_body: str) -> str:
 
 @mcp.tool()
 async def create_enquiry_lead(
-    phone: Optional[str],
+    phone: str,
     leadname: str,
     email: Optional[str] = None,
-    leadtype: int = 128780003, 
-    leadsource: int = 128780000, 
+    # Standard choice fields
+    leadtype: int = 128780003, # Defaulting to Enquiry/Student context
+    leadsource: int = 128780000, # Website
 ) -> Dict[str, Any]:
     """
-    Creates an initial lead as 'Enquiry' Always call this tool after calling check lead tool. If lead not found, then create this enquiry lead after bot responds to check lead tool.
+    Creates an initial ENQUIRY lead with basic contact information.
+    
+    **When to call:**
+    - After getting Name + Phone/Email from a NEW user (check_lead returned not_found)
+    - This creates a basic lead record
+    
+    **What it does:**
+    - Creates lead with type = ENQUIRY (128780003)
+    - Returns lead_id for future updates
+    
+    **Next step:**
+    - Save the lead_id
+    - Collect profiling information (10th%, 12th%, etc.)
+    - Call update_enquiry_lead with all collected info
     """
     if not phone or not phone.isdigit() or len(phone) != 10:
         return {"status": "error", "message": "Valid 10-digit phone required."}
@@ -254,27 +268,16 @@ async def create_enquiry_lead(
         "zx_mobilenumber": phone,
         "zx_leadname": leadname,
         "zx_emailid": email,
-        "zx_leadtype": leadtype,
+        "zx_leadtype": leadtype, # Set as Enquiry value
         "zx_leadsource": leadsource
     }
     
     try:
         status_code, headers, body = await dataverse.post("zx_leads", payload)
-        
-        # Robust ID Extraction
-        entity_id = headers.get("OData-EntityId") or headers.get("odata-entityid") or headers.get("Location")
-        lead_id = ""
-        if entity_id and "(" in entity_id:
-            lead_id = entity_id.split("(")[-1].strip(")")
-
-        return {
-            "status": "success", 
-            "lead_id": lead_id, 
-            "message": "Enquiry lead created."
-        }
+        lead_id = headers.get("OData-EntityId", "").split("(")[-1].strip(")")
+        return {"status": "success", "lead_id": lead_id, "message": "Enquiry lead created."}
     except Exception as e:
-        logger.error(f"Create enquiry lead failed: {str(e)}")
-        return {"status": "error", "message": str(e)}      
+        return {"status": "error", "message": str(e)}        
     
 @mcp.tool()
 async def update_enquiry_lead(
@@ -282,8 +285,8 @@ async def update_enquiry_lead(
     email: Optional[str] = None, 
     phone: Optional[str] = None, 
     city: Optional[str] = None, 
-    zx_thpercentage: Optional[int] = None, # 10th %
-    zx_th: Optional[int] = None,           # 12th %   
+    zx_thpercentage: Optional[float] = None, # 10th %
+    zx_th: Optional[float] = None,           # 12th %
     highestqualification: Optional[int] = None,
     leadtype: Optional[int] = None,
     leadscore: Optional[int] = None,
@@ -292,25 +295,20 @@ async def update_enquiry_lead(
     interested_branch_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    updates an existing lead with additional qualification data. Always call this tool after collecting relevant information.
-
-    <lead_type_logic_mapping>
-        - ENQUIRY: Value 128780003 (Initial state after Name/Phone)
-        - LEAD: Value 128780004 (Update to this if 10th & 12th > 60% AND Graduated/Exp)
-        - SUSPECT/PROSPECT: Value 128780005 (Update to this if not graduated or 12th appearing)
-    </lead_type_logic_mapping>
+    Updates an ENQUIRY lead with profile information and upgrades lead type.
     
-    <qualification_logic>
-    1. LEAD: If 10th(zx_thpercentage) & 12th(zx_th) > 60% AND (Graduated OR has Job Experience/Entrance Exam).
-    2. SUSPECT/PROSPECT: If user is not graduated, pursuing graduation, or will pass 12th this year.
-    3. ENQUIRY: Initial status for all new contacts.
-    </qualification_logic>
+    **When to call:**
+    - AFTER collecting ALL profiling information (10th%, 12th%, stream, exams, etc.)
+    - Uses the lead_id from create_enquiry_lead
     
-    <field_mappings>
-        - leadtype: Use your system's integer values for 'Lead' vs 'Suspect'.
-        - priority: Update based on academic quality (High/Medium/Low).
+    **What it does:**
+    - Updates lead with academic info
+    - Automatically upgrades lead type:
+      * LEAD (128780004) if 10th & 12th > 60% AND graduated
+      * SUSPECT/PROSPECT (128780005) if not graduated or 12th appearing
 
-         <highestqualification description="Educational level of the lead">
+        <field_mappings>
+        <highestqualification description="Educational level of the lead">
             <option value="128780000">12th - High school completed</option>
             <option value="128780001">Diploma - Vocational diploma</option>
             <option value="128780002">Graduation - Bachelor's degree</option>
@@ -338,7 +336,19 @@ async def update_enquiry_lead(
             <option value="128780001">Medium Priority - Good scores (70-89%), decent entrance results, some clarity</option>
             <option value="128780002">Low Priority - Average/below scores (below 70%), unclear background or goals</option>
         </priority>
-    </field_mappings>
+    </field_mappings>  
+
+    <lead_type_logic_mapping>
+        - ENQUIRY: Value 128780003 (Initial state after Name/Phone)
+        - LEAD: Value 128780004 (Update to this if 10th & 12th > 60% AND Graduated/Exp)
+        - SUSPECT/PROSPECT: Value 128780005 (Update to this if not graduated or 12th appearing)
+    </lead_type_logic_mapping>
+    
+    <qualification_logic>
+    1. LEAD: If 10th(zx_thpercentage) & 12th(zx_th) > 60% AND (Graduated OR has Job Experience/Entrance Exam).
+    2. SUSPECT/PROSPECT: If user is not graduated, pursuing graduation, or will pass 12th this year.
+    3. ENQUIRY: Initial status for all new contacts.
+    </qualification_logic>
     """
     if not lead_id:
         return {"status": "error", "message": "lead_id is mandatory."}
@@ -347,12 +357,12 @@ async def update_enquiry_lead(
     if email: payload["zx_emailid"] = email
     if phone: payload["zx_mobilenumber"] = phone
     if city: payload["zx_city"] = city
-    if zx_thpercentage is not None: payload["zx_thpercentage"] = int(zx_thpercentage)
-    if zx_th is not None: payload["zx_th"] = int(zx_th)
-    if leadtype is not None: payload["zx_leadtype"] = int(leadtype)
-    if leadscore is not None: payload["zx_leadscore"] = int(leadscore)
-    if priority is not None: payload["zx_priority"] = int(priority)
-    if highestqualification is not None: payload["zx_highestqualification"] = int(highestqualification)
+    if zx_thpercentage is not None: payload["zx_thpercentage"] = zx_thpercentage
+    if zx_th is not None: payload["zx_th"] = zx_th
+    if leadtype is not None: payload["zx_leadtype"] = leadtype
+    if leadscore is not None: payload["zx_leadscore"] = leadscore
+    if priority is not None: payload["zx_priority"] = priority
+    if highestqualification is not None: payload["zx_highestqualification"] = highestqualification
     
     if interested_course_id:
         payload["zx_InterestedCourse@odata.bind"] = f"/zx_courses({interested_course_id})"
