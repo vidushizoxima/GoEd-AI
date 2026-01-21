@@ -25,6 +25,10 @@ from client.whatsapp_connection import (
 # Setup logging
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Reduce noisy third-party loggers
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("mcp").setLevel(logging.WARNING)
  
  
 # ==================== LIFESPAN ====================
@@ -370,7 +374,7 @@ async def whatsapp_webhook(request: Request):
         # Get complete response from agent (non-streaming for WhatsApp)
         full_response = ""
         try:
-            async for chunk in process_query(message_text, session_id):
+            async for chunk in process_query(message_text, session_id, channel="whatsapp"):
                 # Agent yields type: "token" for text content
                 if chunk.get("type") == "token":
                     full_response += chunk.get("content", "")

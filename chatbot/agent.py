@@ -9,16 +9,20 @@ from langchain_core.messages import AIMessage, ToolMessage
 from client.config import llm
 from client.mcp_tools import mcpserver
 from client.memory_manager import RedisMessageManager
+from client.channel_config import get_channel_config
 from state import AgentContext, AgentState
 
 # Setup logging
 logger = logging.getLogger(__name__)
 
-# ==================== AGENT SINGLETON ====================
+# ==================== AGENT SINGLETONS ====================
 
-_agent_instance = None
+# Channel-specific agent instances: {"web": agent, "whatsapp": agent}
+_agent_instances: dict = {}
 _agent_lock = asyncio.Lock()
-_agent_state = AgentState()  # Use AgentState to cache prompt
+
+# Cached prompts per channel
+_channel_prompts: dict = {}
 
 
 # ==================== MIDDLEWARE ====================
@@ -34,31 +38,71 @@ class InjectRedisContext(AgentMiddleware):
         manager = RedisMessageManager(session_id)
         context = manager.get_context_for_chat()
         
+        # Check for WhatsApp user info (stored by webhook)
+        user_info = None
+        try:
+            user_info_key = f"user_info:{session_id}"
+            user_info_data = manager.redis.hgetall(user_info_key)
+            if user_info_data:
+                user_info = user_info_data
+        except Exception as e:
+            logger.warning(f"Could not fetch user info: {e}")
+        
+        # Build context message
+        context_parts = []
+        
+        # Add WhatsApp user info if available
+        if user_info:
+            user_name = user_info.get("name", "Unknown")
+            user_phone = user_info.get("phone", "Unknown")
+            source = user_info.get("source", "unknown")
+            
+            context_parts.append(f"""
+            ================================
+            USER INFORMATION (Auto-captured from {source.upper()})
+            ================================
+
+            Name: {user_name}
+            Phone: {user_phone}
+
+            IMPORTANT: This user's contact info is already captured. 
+            - Do NOT ask for their name - address them as "{user_name}"
+            - Do NOT ask for their phone number - it's already {user_phone}
+            - Focus on understanding their needs and providing information
+            """)
+        
+        # Add conversation context if available
         if context:
+            context_parts.append(f"""
+            ================================
+            CONVERSATION CONTEXT
+            ================================
+
+            {context}
+            """)
+            
+            # Add instructions
+            context_parts.append("""
+    ================================
+    INSTRUCTIONS
+    ================================
+
+    1. You have access to the conversation history above.
+    2. Use the Context Summary to understand what the user has already told you.
+    3. Use the Recent Conversation to see what we just discussed.
+    4. DO NOT ask for information already provided in the context.
+    5. DO NOT repeat previous questions - refer to answers already given.
+    6. CONTINUE the conversation naturally from where it left off.
+    7. If user mentioned their name, use it in responses.
+    8. If user mentioned preferences, remember them.
+
+    IMPORTANT: DO NOT ask for name or phone if they are shown in USER INFORMATION above.
+    """)
+        
+        if context_parts:
             context_msg = {
                 "role": "system",
-                "content": f"""
-                ================================
-                CONVERSATION CONTEXT
-                ================================
-
-                {context}
-
-                ================================
-                INSTRUCTIONS
-                ================================
-
-                1. You have access to the conversation history above.
-                2. Use the Context Summary to understand what the user has already told you.
-                3. Use the Recent Conversation to see what we just discussed.
-                4. DO NOT ask for information already provided in the context.
-                5. DO NOT repeat previous questions - refer to answers already given.
-                6. CONTINUE the conversation naturally from where it left off.
-                7. If user mentioned their name, use it in responses.
-                8. If user mentioned preferences, remember them.
-
-                IMPORTANT: DO NOT say "May I know your name?" if they already provided it in the context above.
-                """
+                "content": "\n".join(context_parts)
             }
             return {"messages": [context_msg] + state["messages"]}
         
@@ -79,60 +123,86 @@ class HandleToolErrors(AgentMiddleware):
             )
 
 
-async def get_or_create_agent():
-    """Create agent singleton with middleware and timeout protection"""
-    global _agent_instance, _agent_state
+# ==================== AGENT FACTORY ====================
 
-    if _agent_instance is not None:
-        return _agent_instance
+async def get_or_create_agent(channel: str = "web"):
+    """
+    Create channel-specific agent singleton with different prompts and tools.
+    
+    Args:
+        channel: The channel identifier ("web", "whatsapp", etc.)
+        
+    Returns:
+        LangChain agent configured for the specified channel
+    """
+    global _agent_instances, _channel_prompts
+
+    channel = channel.lower()
+    
+    # Return cached agent if exists
+    if channel in _agent_instances:
+        return _agent_instances[channel]
 
     async with _agent_lock:
-        if _agent_instance is None:
-            logger.info("Creating agent singleton (first time only)...")
+        # Double-check after acquiring lock
+        if channel in _agent_instances:
+            return _agent_instances[channel]
+        
+        config = get_channel_config(channel)
+        logger.info(f"Creating {channel.upper()} agent | prompt={config.prompt_id} | tools={config.tools}")
 
-            try:
-                # Fetch tools once from MCP with timeout protection
-                client = await asyncio.wait_for(mcpserver(), timeout=30.0)
-                tools = await asyncio.wait_for(client.get_tools(), timeout=30.0)
+        try:
+            # Fetch tools from MCP with timeout protection
+            client = await asyncio.wait_for(mcpserver(), timeout=30.0)
+            all_tools = await asyncio.wait_for(client.get_tools(), timeout=30.0)
 
-                # Select only approved tools
-                selected_tool_names = [
-                    "update_lead", "check_lead", "create_enquiry_lead" "update_enquiry_lead", "send_email", "get_knowledge_base", "check_seat_availability"
-                ]
-                selected_tools = [
-                    tool for tool in tools
-                    if tool.name in selected_tool_names
-                ]
+            # Filter tools for this channel
+            selected_tools = [
+                tool for tool in all_tools
+                if tool.name in config.tools
+            ]
+            
+            logger.info(f"Selected {len(selected_tools)} tools for {channel}: {[t.name for t in selected_tools]}")
 
-                # Fetch base prompt once and cache in AgentState with timeout
-                prompt_response = await asyncio.wait_for(
-                    client.get_prompt(
-                        server_name="DB_MCP",
-                        prompt_name="get_prompt",
-                        arguments={"prompt_id": "Prompt-1"}
-                    ),
-                    timeout=30.0
-                )
-                _agent_state.prompt = prompt_response[0].content
+            # Fetch channel-specific prompt
+            prompt_response = await asyncio.wait_for(
+                client.get_prompt(
+                    server_name="DB_MCP",
+                    prompt_name="get_prompt",
+                    arguments={"prompt_id": config.prompt_id}
+                ),
+                timeout=30.0
+            )
+            prompt_text = prompt_response[0].content
+            
+            # Log error if prompt not found or empty
+            if not prompt_text or not prompt_text.strip():
+                logger.error(f"❌ Prompt '{config.prompt_id}' returned empty/blank from PostgreSQL")
+            elif prompt_text.startswith("Error:"):
+                logger.error(f"❌ Prompt '{config.prompt_id}' not found in PostgreSQL: {prompt_text}")
+                
+            _channel_prompts[channel] = prompt_text
 
-                _agent_instance = create_agent(
-                    model=llm,
-                    tools=selected_tools,
-                    system_prompt=_agent_state.prompt,
-                    middleware=[
-                        InjectRedisContext(),
-                        HandleToolErrors()
-                    ],
-                    context_schema=AgentContext
-                )
+            # Create agent with channel-specific configuration
+            agent = create_agent(
+                model=llm,
+                tools=selected_tools,
+                system_prompt=prompt_text,
+                middleware=[
+                    InjectRedisContext(),
+                    HandleToolErrors()
+                ],
+                context_schema=AgentContext
+            )
 
-                logger.info("Agent singleton created with middleware")
+            _agent_instances[channel] = agent
+            logger.info(f"✅ {channel.upper()} agent created successfully")
 
-            except asyncio.TimeoutError:
-                logger.error("⏰ MCP server initialization timed out (30s)")
-                raise RuntimeError("MCP server took too long to respond. Please try again.")
+            return agent
 
-    return _agent_instance
+        except asyncio.TimeoutError:
+            logger.error(f"⏰ {channel.upper()} agent initialization timed out (30s)")
+            raise RuntimeError(f"MCP server took too long to respond for {channel} agent. Please try again.")
 
 
 # ==================== QUERY PROCESSING ====================
@@ -142,11 +212,18 @@ async def get_or_create_agent():
     name="process_query",
     project_name=os.getenv("LANGSMITH_PROJECT")
 )
-async def process_query(query: str, session_id: str):
-    """Process query with middleware-based context injection and lead tracking"""
+async def process_query(query: str, session_id: str, channel: str = "web"):
+    """
+    Process query with channel-specific agent and middleware-based context injection.
     
-    # Get singleton agent
-    agent = await get_or_create_agent()
+    Args:
+        query: User's message
+        session_id: Session identifier
+        channel: Channel identifier ("web", "whatsapp", etc.)
+    """
+    
+    # Get channel-specific agent
+    agent = await get_or_create_agent(channel=channel)
 
     # Get Redis manager for this session
     message_manager = RedisMessageManager(session_id)
