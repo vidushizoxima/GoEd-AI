@@ -58,6 +58,7 @@ class InsertDocumentRequest(BaseModel):
     document_name: Optional[str] = Field(None, min_length=1, max_length=255)
     document_url: Optional[str] = Field(None, max_length=2000)
     source_type: Literal["base64", "website"]
+    source: Literal["Product-AI", "Zox-edu-ai"] = Field("Product-AI", description="Source system for the document")
     document_content: Optional[str] = None
     document_type: Optional[Literal["pdf", "docx", "pptx"]] = None
     chunk_size: Optional[int] = Field(None, ge=100, le=5000)
@@ -67,6 +68,7 @@ class InsertDocumentRequest(BaseModel):
 class RetrievalRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=500)
     limit: int = Field(5, ge=1, le=100)
+    source: Literal["Product-AI", "Zox-edu-ai"] = Field("Product-AI", description="Source system to filter documents")
     document_type: Optional[str] = None
     job_id: Optional[str] = None
 
@@ -306,10 +308,10 @@ async def insert_document(request: InsertDocumentRequest):
 
         await db_pool.executemany(
             """INSERT INTO education_vector_documents 
-               (id, document_name, document_url, embedding, content, job_id, document_type, chunk_index)
-               VALUES ($1, $2, $3, $4::vector, $5, $6, $7::document_type_enum, $8)""",
+               (id, document_name, document_url, embedding, content, job_id, document_type, chunk_index, source)
+               VALUES ($1, $2, $3, $4::vector, $5, $6, $7::document_type_enum, $8, $9::source_enum)""",
             [(uuid.uuid4(), d.metadata["source"], request.document_url, str(e), d.page_content,
-              str(job_id), doc_type, d.metadata["chunk_id"]) for d, e in zip(docs, embeddings_list)]
+              str(job_id), doc_type, d.metadata["chunk_id"], request.source) for d, e in zip(docs, embeddings_list)]
         )
 
         logger.info(f"✅ Job {job_id}: Inserted {len(chunks)} chunks for '{doc_name}'")
@@ -329,8 +331,8 @@ async def retrieve_documents(request: RetrievalRequest):
         query_emb = await asyncio.to_thread(embeddings_model.embed_query, request.query)
         query_str = "[" + ",".join(map(str, query_emb)) + "]"
 
-        # Build query with optional filters
-        filters, params, idx = [], [query_str, request.limit], 3
+        # Build query with source filter (always applied) and optional filters
+        filters, params, idx = ["source = $3::source_enum"], [query_str, request.limit, request.source], 4
         if request.document_type:
             filters.append(f"document_type = ${idx}::document_type_enum")
             params.append(request.document_type)
@@ -339,16 +341,16 @@ async def retrieve_documents(request: RetrievalRequest):
             filters.append(f"job_id = ${idx}::uuid")
             params.append(request.job_id)
 
-        where = f"WHERE {' AND '.join(filters)}" if filters else ""
-        sql = f"""SELECT id, document_name, document_url, document_type::text, content, job_id, chunk_index,
+        where = f"WHERE {' AND '.join(filters)}"
+        sql = f"""SELECT id, document_name, document_url, document_type::text, content, job_id, chunk_index, source,
                   1 - (embedding <=> $1::vector)::float as similarity_score
                   FROM education_vector_documents {where} ORDER BY embedding <=> $1::vector LIMIT $2"""
 
         results = await db_pool.fetch(sql, *params)
         docs = [{**dict(r), "id": str(r["id"]), "job_id": str(r["job_id"])} for r in results]
 
-        logger.info(f"Retrieve: '{request.query[:30]}...' -> {len(docs)} matches")
-        return {"success": True, "count": len(docs), "query": request.query, "documents": docs}
+        logger.info(f"Retrieve: '{request.query[:30]}...' (source: {request.source}) -> {len(docs)} matches")
+        return {"success": True, "count": len(docs), "query": request.query, "source": request.source, "documents": docs}
 
     except Exception as e:
         logger.error(f"Retrieval error: {e}")

@@ -4,3 +4,5 @@ __pycache__/
 mcp_server/azure_token.json
 mcp_server/test.py
 vectordB_workflow/temp_docs
+mcp_server/test_expand.py
+mcp_server/test_expand_result.json

@@ -60,31 +60,49 @@ async def health_check(request):
 # ============================================================
 
 @mcp.tool()
-async def get_knowledge_base(query: str, limit: int = 5) -> Dict[str, Any]:
-    """Retrieve relevant document chunks using vector similarity search. Only provide answer for what user has asked."""
+async def get_knowledge_base(
+    query: str, 
+    limit: int = 5,
+    source: str = "Product-AI"
+) -> Dict[str, Any]:
+    """
+    Retrieve relevant document chunks using vector similarity search. 
+    Only provide answer for what user has asked.
+    
+    Args:
+        query: The search query text
+        limit: Maximum number of results (1-5)
+        source: Filter by source system - 'Product-AI' or 'Zox-edu-ai' (default: 'Zox-edu-ai')
+    """
     if not query or not query.strip():
         return {"success": False, "error": "Query cannot be empty"}
 
     limit = max(1, min(limit, 5))
+    
+    # Validate source
+    valid_sources = ["Product-AI", "Zox-edu-ai"]
+    if source not in valid_sources:
+        return {"success": False, "error": f"Invalid source. Must be one of: {valid_sources}"}
 
     try:
         # 1. Embed Query
-        logger.info(f"Embedding query: '{query[:40]}...'")
+        logger.info(f"Embedding query: '{query[:40]}...' (source: {source})")
         query_embedding = await embeddings.embed_query(query)
         embedding_str = "[" + ",".join(map(str, query_embedding)) + "]"
 
-        # 2. Vector Search (Using connection pool)
+        # 2. Vector Search with source filter
         sql = """
             SELECT
                 id, document_name, document_url, document_type, content,
-                chunk_index,
+                chunk_index, source,
                 1 - (embedding <=> $1::vector)::float as similarity_score
             FROM education_vector_documents
+            WHERE source = $3::source_enum
             ORDER BY embedding <=> $1::vector
             LIMIT $2
         """
         async with postgres.acquire() as conn:
-            rows = await conn.fetch(sql, embedding_str, limit)
+            rows = await conn.fetch(sql, embedding_str, limit, source)
 
         # 3. Format Results
         documents = [
@@ -95,15 +113,17 @@ async def get_knowledge_base(query: str, limit: int = 5) -> Dict[str, Any]:
                 "document_type": row["document_type"],
                 "content": row["content"],
                 "chunk_index": row["chunk_index"],
+                "source": row["source"],
                 "similarity_score": round(float(row["similarity_score"]), 4)
             }
             for row in rows
         ]
 
-        logger.info(f"✓ Found {len(documents)} documents")
+        logger.info(f"✓ Found {len(documents)} documents for source '{source}'")
         return {
             "success": True,
             "query": query,
+            "source": source,
             "count": len(documents),
             "documents": documents
         }
