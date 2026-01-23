@@ -267,6 +267,9 @@ async def create_enquiry_lead(
 ) -> Dict[str, Any]:
     """
     Creates an initial ENQUIRY lead with basic contact information.
+
+    - IMPORTANT: You MUST store this lead_id internally to use for any subsequent 
+  calls to 'create_complete_lead'. Never ask the user for this ID.
     
     **When to call:**
     - After getting Name + Phone/Email from a NEW user (check_lead returned not_found)
@@ -279,7 +282,7 @@ async def create_enquiry_lead(
     **Next step:**
     - Save the lead_id
     - Collect profiling information (10th%, 12th%, etc.)
-    - Call update_enquiry_lead with all collected info
+    - Call create_complete_lead with all collected info
     """
     if not phone or not phone.isdigit() or len(phone) != 10:
         return {"status": "error", "message": "Valid 10-digit phone required."}
@@ -300,7 +303,7 @@ async def create_enquiry_lead(
         return {"status": "error", "message": str(e)}        
     
 @mcp.tool()
-async def update_enquiry_lead(
+async def create_complete_lead(
     lead_id: str, 
     email: Optional[str] = None, 
     phone: Optional[str] = None, 
@@ -315,7 +318,9 @@ async def update_enquiry_lead(
     interested_branch_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Updates an ENQUIRY lead with profile information and upgrades lead type.
+    Updates an ENQUIRY lead with profile information and upgrades lead type. Call this tool after cnollecting relevant information from conversation.
+
+    **in lead_id always pass the GUID/lead_id captured when create_enquiry_lead was called earlier**
     
     **When to call:**
     - AFTER collecting ALL profiling information (10th%, 12th%, stream, exams, etc.)
