@@ -1,6 +1,9 @@
 import os
 import time
 import logging
+import base64
+import tempfile
+import httpx
 from contextlib import asynccontextmanager
 from typing import Any, Dict, Optional
 from email.mime.text import MIMEText
@@ -26,6 +29,12 @@ SMTP_USER = os.getenv("SMTP_USER")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 FROM_EMAIL = os.getenv("FROM_EMAIL")
 FROM_NAME = os.getenv("FROM_NAME")
+
+# ============================================================
+# WHATSAPP CONFIGURATION
+# ============================================================
+WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN")
+WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
 
 
 # ============================================================
@@ -812,6 +821,126 @@ async def get_previous_chat_context(lead_id: str, limit: int = 5) -> Dict[str, A
     
     except Exception as e:
         logger.error(f"✗ Error retrieving chat context: {e}")
+        return {"status": "error", "message": str(e)}
+
+
+@mcp.tool()
+async def send_whatsapp_document(
+    base64_content: str,
+    phone_number: str,
+    filename: str
+) -> Dict[str, Any]:
+    """
+    Sends a PDF document to a WhatsApp user.
+    
+    This tool performs two operations:
+    1. Uploads the PDF to WhatsApp Media API and gets a media_id
+    2. Sends the document message to the recipient
+    
+    Args:
+        base64_content: The PDF file content encoded as base64 string
+        phone_number: Recipient's phone number with country code (e.g., "917985847848")
+        filename: Display filename for the document (e.g., "Admission_Brochure.pdf")
+    
+    Returns:
+        Dict with status, message_id, and media_id on success
+    """
+    if not WHATSAPP_TOKEN or not WHATSAPP_PHONE_NUMBER_ID:
+        return {"status": "error", "message": "WhatsApp credentials not configured"}
+    
+    if not base64_content or not phone_number or not filename:
+        return {"status": "error", "message": "base64_content, phone_number, and filename are required"}
+    
+    # Ensure filename ends with .pdf
+    if not filename.lower().endswith('.pdf'):
+        filename = f"{filename}.pdf"
+    
+    logger.info(f"Sending WhatsApp document to: {phone_number}, filename: {filename}")
+    
+    try:
+        # Step 1: Decode base64 and create temp file
+        pdf_bytes = base64.b64decode(base64_content)
+        
+        # Create a temporary file to use in multipart upload
+        with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as tmp_file:
+            tmp_file.write(pdf_bytes)
+            tmp_path = tmp_file.name
+        
+        try:
+            # Step 2: Upload media to WhatsApp using httpx
+            upload_url = f"https://graph.facebook.com/v21.0/{WHATSAPP_PHONE_NUMBER_ID}/media"
+            headers = {"Authorization": f"Bearer {WHATSAPP_TOKEN}"}
+            
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                # Upload the PDF
+                with open(tmp_path, 'rb') as f:
+                    files = {
+                        'file': (filename, f, 'application/pdf')
+                    }
+                    data = {
+                        'messaging_product': 'whatsapp',
+                        'type': 'application/pdf'
+                    }
+                    
+                    upload_response = await client.post(upload_url, headers=headers, files=files, data=data)
+                    
+                    if upload_response.status_code != 200:
+                        logger.error(f"Media upload failed: {upload_response.text}")
+                        return {"status": "error", "message": f"Media upload failed: {upload_response.text}"}
+                    
+                    upload_result = upload_response.json()
+                    media_id = upload_result.get("id")
+                
+                if not media_id:
+                    return {"status": "error", "message": "Failed to get media_id from upload response"}
+                
+                logger.info(f"✓ Media uploaded, media_id: {media_id}")
+                
+                # Step 3: Send document message
+                message_url = f"https://graph.facebook.com/v21.0/{WHATSAPP_PHONE_NUMBER_ID}/messages"
+                message_payload = {
+                    "messaging_product": "whatsapp",
+                    "recipient_type": "individual",
+                    "to": phone_number,
+                    "type": "document",
+                    "document": {
+                        "id": media_id,
+                        "filename": filename
+                    }
+                }
+                
+                message_response = await client.post(
+                    message_url,
+                    headers={**headers, "Content-Type": "application/json"},
+                    json=message_payload
+                )
+                
+                if message_response.status_code != 200:
+                    logger.error(f"Message send failed: {message_response.text}")
+                    return {"status": "error", "message": f"Message send failed: {message_response.text}"}
+                
+                message_result = message_response.json()
+                message_id = message_result.get("messages", [{}])[0].get("id")
+                
+                logger.info(f"✓ Document sent to {phone_number}, message_id: {message_id}")
+                
+                return {
+                    "status": "success",
+                    "message": f"Document '{filename}' sent successfully",
+                    "phone_number": phone_number,
+                    "media_id": media_id,
+                    "message_id": message_id
+                }
+        
+        finally:
+            # Clean up temp file
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+    
+    except base64.binascii.Error:
+        return {"status": "error", "message": "Invalid base64 content"}
+    except Exception as e:
+        logger.error(f"✗ WhatsApp document send failed: {e}")
         return {"status": "error", "message": str(e)}
 
 
