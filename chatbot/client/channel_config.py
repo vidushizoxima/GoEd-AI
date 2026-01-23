@@ -18,7 +18,7 @@ CHANNEL_CONFIGS = {
             "get_knowledge_base",
             "check_lead",
             "create_enquiry_lead",
-            "update_enquiry_lead",
+            "create_complete_lead",
             "update_lead",
             "send_email",
             "check_seat_availability"
@@ -31,7 +31,7 @@ CHANNEL_CONFIGS = {
             "get_knowledge_base",
             "check_lead",
             # No create_enquiry_lead - auto-captured from WhatsApp profile
-            "update_enquiry_lead",
+            "create_complete_lead",
             "update_lead",
             "check_seat_availability"
             # No send_email - WhatsApp is the communication channel

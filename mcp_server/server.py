@@ -318,8 +318,8 @@ async def create_complete_lead(
     interested_branch_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Updates an ENQUIRY lead with profile information and upgrades lead type. Call this tool after cnollecting relevant information from conversation.
-
+    Updates an ENQUIRY lead with profile information and upgrades lead type. Call this tool after collecting relevant information from conversation.
+    Do not forget to invoke this tool when it's a new lead.
     **in lead_id always pass the GUID/lead_id captured when create_enquiry_lead was called earlier**
     
     **When to call:**
@@ -441,7 +441,7 @@ async def create_complete_lead(
 #         </highestqualification>
         
 #         <leadtype description="Category of the lead">
-#             <option value="128780000">Student - Current student or recent graduate</option>
+#             <option value="128780000">Student - Current student or recent graduate</option>p
 #             <option value="128780001">Parent - Guardian inquiring for child</option>
 #             <option value="128780002">Working Professional - Employed individual seeking courses</option>
 #         </leadtype>
