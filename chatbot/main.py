@@ -23,6 +23,7 @@ from client.whatsapp_connection import (
 )
 
 from client import facebook_connection as fb
+from client import instagram_connection as ig
  
 # Setup logging
 logging.basicConfig(level=logging.INFO)
@@ -517,6 +518,127 @@ async def facebook_webhook(request: Request):
         logger.error(f"Facebook webhook error: {e}", exc_info=True)
         # Always return 200 to Meta to prevent retries
         return {"status": "error", "message": str(e)}
+
+# ==================== INSTAGRAM ENDPOINTS ====================
+
+@app.get("/instagram")
+async def instagram_verify(request: Request):
+    """
+    Instagram webhook verification endpoint.
+    Meta calls this once when you register the webhook URL.
+    """
+    mode = request.query_params.get("hub.mode")
+    token = request.query_params.get("hub.verify_token")
+    challenge = request.query_params.get("hub.challenge")
+    
+    success, response = ig.verify_webhook(mode, token, challenge)
+    
+    if success:
+        logger.info(f"✅ Instagram webhook verified, returning challenge")
+        return int(response)  # Must return challenge as integer
+    
+    logger.warning(f"❌ Instagram webhook verification failed")
+    raise HTTPException(status_code=403, detail=response)
+
+
+@app.post("/instagram")
+async def instagram_webhook(request: Request):
+    """
+    Handle incoming Instagram DM messages.
+    Flow: Parse → Mark Seen → Show Typing → Initialize Session → Process → Reply
+    """
+    try:
+        body = await request.json()
+        
+        # Parse incoming message
+        parsed = ig.parse_webhook_payload(body)
+        
+        if not parsed:
+            # Not a text message or invalid payload - acknowledge anyway
+            return {"status": "ok"}
+        
+        sender_id = parsed["sender_id"]
+        message_text = parsed["message"]
+        message_type = parsed["message_type"]
+        
+        logger.info(f"📩 Instagram from {sender_id}: {message_text[:50]}...")
+        
+        # Mark message as seen (shows "Seen" indicator)
+        await ig.mark_as_seen(sender_id)
+        
+        # Show typing indicator for better UX
+        await ig.send_typing_indicator(sender_id, True)
+        
+        # Get session ID (date-based)
+        session_id = ig.get_session_id(sender_id)
+        
+        # Initialize session
+        try:
+            manager = RedisMessageManager(session_id)
+            
+            # Store user info (auto-captured from Instagram)
+            lead_id_key = f"lead_id:{session_id}"
+            if not manager.redis.exists(lead_id_key):
+                lead_id = ig.get_lead_id_from_sender(sender_id)
+                manager.redis.set(lead_id_key, lead_id)
+                
+                # Try to get user's profile from Instagram
+                profile = await ig.get_user_profile(sender_id)
+                user_name = "Instagram User"
+                if profile:
+                    user_name = profile.get('name', 'Instagram User')
+                
+                # Store Instagram user info
+                manager.redis.hset(f"user_info:{session_id}", mapping={
+                    "sender_id": sender_id,
+                    "name": user_name,
+                    "source": "instagram",
+                    "lead_id": lead_id
+                })
+                logger.info(f"🔗 Created Instagram lead: {lead_id} ({user_name})")
+                
+                # Check for previous day's context
+                previous_summary = ig.get_previous_summary_from_redis(sender_id, manager.redis)
+                if previous_summary:
+                    # Store as initial context for today's session
+                    manager.redis.set(f"previous_context:{session_id}", previous_summary)
+                    logger.info(f"📜 Loaded previous day's context for {sender_id}")
+            
+            # Update activity timestamp
+            now = datetime.now(timezone.utc).isoformat()
+            manager.redis.set(f"last_activity:{session_id}", now)
+            manager.redis.set(f"session_initialized:{session_id}", "true")
+            
+        except Exception as e:
+            logger.warning(f"Could not initialize Instagram session: {e}")
+        
+        # Get complete response from agent (non-streaming for Instagram)
+        full_response = ""
+        try:
+            async for chunk in process_query(message_text, session_id, channel="instagram"):
+                # Agent yields type: "token" for text content
+                if chunk.get("type") == "token":
+                    full_response += chunk.get("content", "")
+                    
+        except Exception as e:
+            logger.error(f"Agent error for Instagram: {e}", exc_info=True)
+            full_response = "Sorry, I encountered an error processing your request. Please try again."
+        
+        # Turn off typing indicator
+        await ig.send_typing_indicator(sender_id, False)
+        
+        # Send response if we have one
+        if full_response.strip():
+            await ig.send_instagram_message(sender_id, full_response)
+        else:
+            await ig.send_instagram_message(sender_id, "I couldn't generate a response. Please try again.")
+        
+        return {"status": "ok"}
+        
+    except Exception as e:
+        logger.error(f"Instagram webhook error: {e}", exc_info=True)
+        # Always return 200 to Meta to prevent retries
+        return {"status": "error", "message": str(e)}        
 
 
 # ==================== SERVER ====================
