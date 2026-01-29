@@ -22,9 +22,16 @@ logger = logging.getLogger(__name__)
 
 INSTAGRAM_PAGE_ACCESS_TOKEN = os.getenv("INSTAGRAM_PAGE_ACCESS_TOKEN")
 INSTAGRAM_VERIFY_TOKEN = os.getenv("INSTAGRAM_VERIFY_TOKEN")
+INSTAGRAM_ACCOUNT_ID = os.getenv("INSTAGRAM_ACCOUNT_ID")  # Instagram Business Account ID
 
 GRAPH_API_VERSION = "v19.0"
 GRAPH_API_URL = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+
+# Validate configuration
+if not INSTAGRAM_ACCOUNT_ID:
+    logger.warning("⚠️ INSTAGRAM_ACCOUNT_ID not set - Instagram messaging will not work!")
+if not INSTAGRAM_PAGE_ACCESS_TOKEN:
+    logger.warning("⚠️ INSTAGRAM_PAGE_ACCESS_TOKEN not set - Instagram messaging will not work!")
 
 
 # ==================== WEBHOOK VERIFICATION ====================
@@ -197,11 +204,11 @@ async def mark_as_seen(sender_id: str) -> bool:
     Returns:
         Success status
     """
-    if not INSTAGRAM_PAGE_ACCESS_TOKEN:
-        logger.error("Instagram Page Access Token not configured")
+    if not INSTAGRAM_PAGE_ACCESS_TOKEN or not INSTAGRAM_ACCOUNT_ID:
+        logger.error("Instagram configuration not complete (missing token or account ID)")
         return False
     
-    url = f"{GRAPH_API_URL}/me/messages"
+    url = f"{GRAPH_API_URL}/{INSTAGRAM_ACCOUNT_ID}/messages"
     
     try:
         async with httpx.AsyncClient() as client:
@@ -238,11 +245,11 @@ async def send_typing_indicator(sender_id: str, typing_on: bool = True) -> bool:
     Returns:
         Success status
     """
-    if not INSTAGRAM_PAGE_ACCESS_TOKEN:
-        logger.error("Instagram Page Access Token not configured")
+    if not INSTAGRAM_PAGE_ACCESS_TOKEN or not INSTAGRAM_ACCOUNT_ID:
+        logger.error("Instagram configuration not complete (missing token or account ID)")
         return False
     
-    url = f"{GRAPH_API_URL}/me/messages"
+    url = f"{GRAPH_API_URL}/{INSTAGRAM_ACCOUNT_ID}/messages"
     action = "typing_on" if typing_on else "typing_off"
     
     try:
@@ -280,11 +287,11 @@ async def send_instagram_message(sender_id: str, text: str) -> bool:
     Returns:
         Success status
     """
-    if not INSTAGRAM_PAGE_ACCESS_TOKEN:
-        logger.error("Instagram Page Access Token not configured")
+    if not INSTAGRAM_PAGE_ACCESS_TOKEN or not INSTAGRAM_ACCOUNT_ID:
+        logger.error("Instagram configuration not complete (missing token or account ID)")
         return False
     
-    url = f"{GRAPH_API_URL}/me/messages"
+    url = f"{GRAPH_API_URL}/{INSTAGRAM_ACCOUNT_ID}/messages"
     
     # Instagram has a 1000 character limit per message
     MAX_LENGTH = 1000
@@ -329,11 +336,11 @@ async def send_instagram_quick_replies(sender_id: str, text: str, quick_replies:
     Returns:
         Success status
     """
-    if not INSTAGRAM_PAGE_ACCESS_TOKEN:
-        logger.error("Instagram Page Access Token not configured")
+    if not INSTAGRAM_PAGE_ACCESS_TOKEN or not INSTAGRAM_ACCOUNT_ID:
+        logger.error("Instagram configuration not complete (missing token or account ID)")
         return False
     
-    url = f"{GRAPH_API_URL}/me/messages"
+    url = f"{GRAPH_API_URL}/{INSTAGRAM_ACCOUNT_ID}/messages"
     
     # Format quick replies (max 13)
     formatted_replies = [
@@ -387,11 +394,11 @@ async def send_instagram_ice_breakers(ice_breakers: list) -> bool:
     Returns:
         Success status
     """
-    if not INSTAGRAM_PAGE_ACCESS_TOKEN:
-        logger.error("Instagram Page Access Token not configured")
+    if not INSTAGRAM_PAGE_ACCESS_TOKEN or not INSTAGRAM_ACCOUNT_ID:
+        logger.error("Instagram configuration not complete (missing token or account ID)")
         return False
     
-    url = f"{GRAPH_API_URL}/me/messenger_profile"
+    url = f"{GRAPH_API_URL}/{INSTAGRAM_ACCOUNT_ID}/messenger_profile"
     
     # Format ice breakers (max 4)
     formatted_breakers = [
