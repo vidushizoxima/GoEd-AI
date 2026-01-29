@@ -73,6 +73,12 @@ def parse_webhook_payload(body: dict) -> Optional[Dict]:
         recipient = event.get("recipient", {})
         timestamp = event.get("timestamp")
         
+        sender_id = sender.get("id")
+        recipient_id = recipient.get("id")
+        
+        # DEBUG: Log the IDs to understand the flow
+        logger.info(f"📋 Webhook IDs - Sender: {sender_id}, Recipient: {recipient_id}")
+        
         # Handle regular messages
         if "message" in event:
             message_data = event["message"]
@@ -81,12 +87,12 @@ def parse_webhook_payload(body: dict) -> Optional[Dict]:
             
             # Skip if no text (could be attachment, sticker, etc.)
             if not message_text:
-                logger.info(f"📎 Received non-text message from {sender.get('id')}")
+                logger.info(f"📎 Received non-text message from {sender_id}")
                 return None
             
             return {
-                "sender_id": sender.get("id"),
-                "recipient_id": recipient.get("id"),
+                "sender_id": sender_id,
+                "recipient_id": recipient_id,
                 "message": message_text,
                 "message_id": message_id,
                 "timestamp": timestamp,
@@ -102,8 +108,8 @@ def parse_webhook_payload(body: dict) -> Optional[Dict]:
             logger.info(f"🔘 Received postback: {title} ({payload})")
             
             return {
-                "sender_id": sender.get("id"),
-                "recipient_id": recipient.get("id"),
+                "sender_id": sender_id,
+                "recipient_id": recipient_id,
                 "message": payload or title,  # Use payload as message
                 "message_id": None,
                 "timestamp": timestamp,
@@ -112,7 +118,7 @@ def parse_webhook_payload(body: dict) -> Optional[Dict]:
         
         # Handle message reads (optional)
         elif "read" in event:
-            logger.debug(f"👁️ Message read by {sender.get('id')}")
+            logger.debug(f"👁️ Message read by {sender_id}")
             return None
         
         return None
@@ -358,13 +364,14 @@ async def send_facebook_message_with_buttons(sender_id: str, text: str, buttons:
 
 async def get_user_profile(sender_id: str) -> Optional[Dict]:
     """
-    Get user's profile information from Facebook.
+    Get user's or page's name from Facebook.
+    Works for both regular users and Pages.
     
     Args:
-        sender_id: Facebook PSID
+        sender_id: Facebook PSID or Page ID
         
     Returns:
-        Dict with first_name, last_name, profile_pic, etc. or None
+        Dict with name or None
     """
     if not FACEBOOK_PAGE_ACCESS_TOKEN:
         logger.error("Facebook Page Access Token not configured")
@@ -374,25 +381,27 @@ async def get_user_profile(sender_id: str) -> Optional[Dict]:
     
     try:
         async with httpx.AsyncClient() as client:
+            # Try to get name - works for both Users and Pages
             response = await client.get(
                 url,
                 params={
                     "access_token": FACEBOOK_PAGE_ACCESS_TOKEN,
-                    "fields": "first_name,last_name,profile_pic"
+                    "fields": "name"
                 },
                 timeout=10.0
             )
             
             if response.status_code == 200:
                 profile = response.json()
-                logger.info(f"📇 Retrieved profile for {sender_id}: {profile.get('first_name')}")
-                return profile
+                name = profile.get("name", "Facebook User")
+                logger.info(f"📇 Retrieved profile for {sender_id}: {name}")
+                return {"first_name": name, "last_name": "", "name": name}
             else:
-                logger.warning(f"Failed to get user profile: {response.text}")
+                logger.warning(f"Failed to get profile: {response.text}")
                 return None
                 
     except Exception as e:
-        logger.error(f"Error getting user profile: {e}")
+        logger.error(f"Error getting profile: {e}")
         return None
 
 

@@ -465,9 +465,12 @@ async def facebook_webhook(request: Request):
                 profile = await fb.get_user_profile(sender_id)
                 user_name = "Facebook User"
                 if profile:
-                    user_name = f"{profile.get('first_name', '')} {profile.get('last_name', '')}".strip()
+                    user_name = profile.get('name', 'Facebook User')
+                    if not user_name or not user_name.strip():
+                        user_name = "Facebook User"
+                        logger.warning(f"⚠️ Profile returned but name is empty for {sender_id}, using default")
                 
-                # Store Facebook user info
+                # Store Facebook user info (same pattern as WhatsApp)
                 manager.redis.hset(f"user_info:{session_id}", mapping={
                     "sender_id": sender_id,
                     "name": user_name,
@@ -482,6 +485,14 @@ async def facebook_webhook(request: Request):
                     # Store as initial context for today's session
                     manager.redis.set(f"previous_context:{session_id}", previous_summary)
                     logger.info(f"📜 Loaded previous day's context for {sender_id}")
+            else:
+                # User returning - refresh their name from Facebook to ensure it's current
+                profile = await fb.get_user_profile(sender_id)
+                if profile:
+                    user_name = profile.get('name', '')
+                    if user_name and user_name.strip():
+                        manager.redis.hset(f"user_info:{session_id}", "name", user_name)
+                        logger.info(f"👤 Updated Facebook name: {user_name}")
             
             # Update activity timestamp
             now = datetime.now(timezone.utc).isoformat()
@@ -518,7 +529,6 @@ async def facebook_webhook(request: Request):
         logger.error(f"Facebook webhook error: {e}", exc_info=True)
         # Always return 200 to Meta to prevent retries
         return {"status": "error", "message": str(e)}
-
 # ==================== INSTAGRAM ENDPOINTS ====================
 
 @app.get("/instagram")
