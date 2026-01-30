@@ -25,7 +25,7 @@ INSTAGRAM_VERIFY_TOKEN = os.getenv("INSTAGRAM_VERIFY_TOKEN")
 INSTAGRAM_ACCOUNT_ID = os.getenv("INSTAGRAM_ACCOUNT_ID")  # Instagram Business Account ID
 
 GRAPH_API_VERSION = "v19.0"
-GRAPH_API_URL = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+GRAPH_API_URL = f"https://graph.instagram.com/v24.0"
 
 # Validate configuration
 if not INSTAGRAM_ACCOUNT_ID:
@@ -291,7 +291,8 @@ async def send_instagram_message(sender_id: str, text: str) -> bool:
         logger.error("Instagram configuration not complete (missing token or account ID)")
         return False
     
-    url = f"{GRAPH_API_URL}/{INSTAGRAM_ACCOUNT_ID}/messages"
+    # url = f"{GRAPH_API_URL}/{INSTAGRAM_ACCOUNT_ID}/messages"
+    url= f"{GRAPH_API_URL}/{INSTAGRAM_ACCOUNT_ID}/messages"
     
     # Instagram has a 1000 character limit per message
     MAX_LENGTH = 1000
@@ -306,12 +307,15 @@ async def send_instagram_message(sender_id: str, text: str) -> bool:
                 params={"access_token": INSTAGRAM_PAGE_ACCESS_TOKEN},
                 json={
                     "recipient": {"id": sender_id},
+                    "messaging_type":"RESPONSE",
                     "message": {"text": text}
                 },
                 timeout=30.0
             )
             
             if response.status_code == 200:
+
+
                 logger.info(f"✅ Instagram message sent to {sender_id}")
                 return True
             else:

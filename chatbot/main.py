@@ -559,8 +559,10 @@ async def instagram_webhook(request: Request):
     """
     try:
         body = await request.json()
-        
+        logger.info(f"Meta post request body {body}")
         # Parse incoming message
+
+        # 30-01-2026 , 12:22 by Munish
         parsed = ig.parse_webhook_payload(body)
         
         if not parsed:
@@ -568,8 +570,15 @@ async def instagram_webhook(request: Request):
             return {"status": "ok"}
         
         sender_id = parsed["sender_id"]
+        # sender_id = body["entry"][0]["messaging"][0]["sender"]["id"]
+
+        # recipient_id=body["entry"][0]["messaging"][0]["recipient"]["id"]
+
         message_text = parsed["message"]
-        message_type = parsed["message_type"]
+        # message_text =body["entry"][0]["messaging"][0]["message"]["text"]
+        
+        
+        # message_type = parsed["message_type"]
         
         logger.info(f"📩 Instagram from {sender_id}: {message_text[:50]}...")
         

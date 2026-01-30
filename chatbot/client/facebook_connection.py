@@ -21,9 +21,11 @@ logger = logging.getLogger(__name__)
 
 FACEBOOK_PAGE_ACCESS_TOKEN = os.getenv("FACEBOOK_PAGE_ACCESS_TOKEN")
 FACEBOOK_VERIFY_TOKEN = os.getenv("FACEBOOK_VERIFY_TOKEN")
+FACEBOOK_PAGE_ID = os.getenv("FACEBOOK_PAGE_ID")
 
-GRAPH_API_VERSION = "v19.0"
-GRAPH_API_URL = f"https://graph.facebook.com/{GRAPH_API_VERSION}"
+
+GRAPH_API_VERSION = "v21.0"
+GRAPH_API_URL = f"https://graph.facebook.com/v21.0"
 
 
 # ==================== WEBHOOK VERIFICATION ====================
@@ -82,8 +84,12 @@ def parse_webhook_payload(body: dict) -> Optional[Dict]:
         # Handle regular messages
         if "message" in event:
             message_data = event["message"]
+            is_echo = message_data.get("is_echo", False)
+
             message_id = message_data.get("mid")
             message_text = message_data.get("text")
+
+            logger.info(f"📎 Received non-text message from {message_id}")
             
             # Skip if no text (could be attachment, sticker, etc.)
             if not message_text:
@@ -96,7 +102,9 @@ def parse_webhook_payload(body: dict) -> Optional[Dict]:
                 "message": message_text,
                 "message_id": message_id,
                 "timestamp": timestamp,
-                "message_type": "text"
+                "message_type": "text",
+                "is_echo": is_echo
+
             }
         
         # Handle postbacks (button clicks)

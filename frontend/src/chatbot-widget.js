@@ -1,6 +1,7 @@
 /**
  * ChatbotWidget - Main controller that orchestrates all components
  * This is the entry point and public API
+ * UPDATED: Now properly handles tool_start and tool_end events
  */
 
 (function () {
@@ -248,6 +249,21 @@
 
                     // Append token
                     this.uiManager.appendToAIMessage(content);
+                },
+
+                // CRITICAL FIX: Handle tool_start events
+                onToolStart: (toolName, toolId) => {
+                    console.log(`🔧 Tool started: ${toolName}`);
+                    this.uiManager.hideTypingIndicator();
+                    // Optional: Show tool indicator in UI
+                    // this.uiManager.showToolIndicator(toolName, toolId);
+                },
+
+                // CRITICAL FIX: Handle tool_end events
+                onToolEnd: (toolName, toolId) => {
+                    console.log(`✅ Tool completed: ${toolName}`);
+                    // Optional: Update tool indicator
+                    // this.uiManager.hideToolIndicator(toolId);
                 },
 
                 onToolResult: (toolName, content) => {
