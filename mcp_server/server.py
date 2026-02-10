@@ -11,6 +11,13 @@ from dotenv import load_dotenv
 from fastmcp import FastMCP
 from starlette.responses import JSONResponse
 import aiosmtplib
+from openpyxl import load_workbook
+from datetime import datetime
+import asyncio
+from email.mime.text import MIMEText
+import aiosmtplib
+from typing import Dict, Any
+
 
 from client import embeddings, postgres, redis_client, dataverse
 
@@ -29,6 +36,16 @@ SMTP_USER = os.getenv("SMTP_USER")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 FROM_EMAIL = os.getenv("FROM_EMAIL")
 FROM_NAME = os.getenv("FROM_NAME")
+# ============================================================
+# EXCEL LEAD CONFIG
+# ============================================================
+EXCEL_PATH = os.path.abspath("data/Goedaileads.xlsx")
+
+excel_lock = asyncio.Lock()
+
+LEAD_NOTIFY_EMAIL = "vidushi.sharma@zoxima.com"
+
+
 
 # ============================================================
 # WHATSAPP CONFIGURATION
@@ -67,12 +84,188 @@ async def health_check(request):
 # ============================================================
 # TOOLS
 # ============================================================
+@mcp.tool()
+async def check_excel_lead(
+    name: str,
+    email: str
+) -> Dict[str, Any]:
+    """
+    TOOL PROMPT:
+    Call this tool when BOTH name and email are available.
+    Use it to check if the user already exists.
+    If found, greet user as returning.
+    If not found, proceed to create a new lead.
+    """
+
+    async with excel_lock:
+        wb = load_workbook(EXCEL_PATH)
+        ws = wb.active
+
+        for row in ws.iter_rows(min_row=2, values_only=True):
+            row_name, row_email, row_phone, row_question, created_at = row
+
+            if (
+                row_name
+                and row_email
+                and row_name.lower() == name.lower()
+                and row_email.lower() == email.lower()
+            ):
+                return {
+                    "status": "found",
+                    "lead": {
+                        "name": row_name,
+                        "email": row_email,
+                        "phone": row_phone,
+                        "question": row_question,
+                        "created_at": created_at
+                    }
+                }
+
+    return {"status": "not_found"}
+
+
+
+    
+async def _send_email_internal(
+    to_email: str,
+    subject: str,
+    html_body: str
+) -> Dict[str, Any]:
+    """
+    Internal SMTP email sender.
+    This function MUST NOT be decorated with @mcp.tool().
+    It is safe to call from other MCP tools.
+    """
+
+    # Basic safety check
+    if not SMTP_HOST or not SMTP_PORT or not SMTP_USER or not SMTP_PASSWORD:
+        return {
+            "success": False,
+            "error": "SMTP configuration missing in environment variables"
+        }
+
+    try:
+        msg = MIMEText(html_body, "html", "utf-8")
+        msg["Subject"] = subject
+        msg["From"] = f"{FROM_NAME} <{FROM_EMAIL}>"
+        msg["To"] = to_email
+
+        await aiosmtplib.send(
+            msg,
+            hostname=SMTP_HOST,
+            port=SMTP_PORT,
+            username=SMTP_USER,
+            password=SMTP_PASSWORD,
+            start_tls=(SMTP_PORT == 587),
+            use_tls=(SMTP_PORT == 465),
+            timeout=30
+        )
+
+        logger.info(f"✓ Email sent successfully to {to_email}")
+
+        return {
+            "success": True,
+            "to": to_email
+        }
+
+    except Exception as e:
+        logger.exception("✗ SMTP SEND FAILED")
+
+        return {
+            "success": False,
+            "error": str(e),
+            "to": to_email
+        }
+
+
+
+@mcp.tool()
+async def create_excel_lead_and_notify(
+    name: str,
+    email: str,
+    phone: str,
+    question: str = ""
+) -> Dict[str, Any]:
+    """
+    Creates a lead in Excel and sends internal email notification.
+    Excel write is atomic. Email failure is explicitly reported.
+    """
+
+    if not name or not email or not phone:
+        return {
+            "status": "error",
+            "message": "Name, email, and phone are required"
+        }
+
+    created_at = datetime.utcnow().isoformat()
+
+    # ---------------------------
+    # 1️⃣ WRITE TO EXCEL
+    # ---------------------------
+    try:
+        async with excel_lock:
+            wb = load_workbook(EXCEL_PATH)
+            ws = wb.active
+
+            ws.append([
+                name.strip(),
+                email.strip(),
+                phone.strip(),
+                question.strip(),
+                created_at
+            ])
+
+            wb.save(EXCEL_PATH)
+
+        logger.info(f"✓ Excel lead created for {email}")
+
+    except Exception as e:
+        logger.exception("✗ Excel write failed")
+        return {
+            "status": "error",
+            "message": "Failed to save lead in Excel",
+            "error": str(e)
+        }
+
+    # ---------------------------
+    # 2️⃣ SEND EMAIL NOTIFICATION
+    # ---------------------------
+    email_body = f"""
+    <h3>New Lead Created</h3>
+    <p><b>Name:</b> {name}</p>
+    <p><b>Email:</b> {email}</p>
+    <p><b>Phone:</b> {phone}</p>
+    <p><b>Question:</b> {question or "N/A"}</p>
+    <p><b>Created At:</b> {created_at}</p>
+    """
+
+    email_result = await _send_email_internal(
+        to_email=LEAD_NOTIFY_EMAIL,
+        subject="New Lead Created – Internal Notification",
+        html_body=email_body
+    )
+
+    if not email_result.get("success"):
+        logger.error(f"✗ Email failed: {email_result.get('error')}")
+        return {
+            "status": "partial_success",
+            "message": "Lead created, but email notification failed",
+            "email_error": email_result.get("error")
+        }
+
+    # ---------------------------
+    # 3️⃣ FINAL SUCCESS
+    # ---------------------------
+    return {
+        "status": "success",
+        "message": "Lead created and email notification sent successfully"
+    }
 
 @mcp.tool()
 async def get_knowledge_base(
     query: str, 
     limit: int = 5,
-    source: str = "Product-AI"
+    source: str = "Zox-edu-ai"
 ) -> Dict[str, Any]:
     """
     Retrieve relevant document chunks using vector similarity search. 

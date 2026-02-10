@@ -13,15 +13,11 @@ class ChannelConfig:
 # Channel configurations
 CHANNEL_CONFIGS = {
     "web": ChannelConfig(
-        prompt_id="Prompt-1",
+        prompt_id="Prompt-4",
         tools=[
             "get_knowledge_base",
-            "check_lead",
-            "create_enquiry_lead",
-            "create_complete_lead",
-            "update_lead",
-            "send_email",
-            "check_seat_availability"
+            "check_excel_lead",
+            "create_excel_lead_and_notify"
         ],
         response_format="streaming"
     ),

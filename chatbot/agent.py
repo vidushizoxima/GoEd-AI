@@ -29,15 +29,15 @@ _channel_prompts: dict = {}
 
 class InjectRedisContext(AgentMiddleware):
     """Inject Redis conversation context before model call"""
-    
+   
     def before_model(self, state: dict, runtime) -> dict | None:
         session_id = runtime.context.get("session_id")
         if not session_id:
             return None
-        
+       
         manager = RedisMessageManager(session_id)
         context = manager.get_context_for_chat()
-        
+       
         # Check for WhatsApp user info (stored by webhook)
         user_info = None
         try:
@@ -47,67 +47,72 @@ class InjectRedisContext(AgentMiddleware):
                 user_info = user_info_data
         except Exception as e:
             logger.warning(f"Could not fetch user info: {e}")
-        
+       
         # Build context message
         context_parts = []
-        
+       
+        # Add critical instruction at the TOP
+        context_parts.append("""
+================================
+CRITICAL: RESPONSE RULES
+================================
+ 
+You will receive conversation history below for CONTEXT ONLY.
+Your task is to respond ONLY to the CURRENT user message (the last message in the conversation).
+ 
+DO NOT:
+- Re-answer questions that have already been answered in the conversation history
+- Repeat information already provided in previous assistant responses
+- Address old queries - they have already been handled
+ 
+DO:
+- Use the history to understand what was already discussed
+- Build on previous answers without repeating them
+- Only answer the NEW/CURRENT question from the user
+- If the current question relates to a previous topic, reference it briefly but don't re-explain
+""")
+       
         # Add WhatsApp user info if available
         if user_info:
             user_name = user_info.get("name", "Unknown")
             user_phone = user_info.get("phone", "Unknown")
             source = user_info.get("source", "unknown")
-            
+           
             context_parts.append(f"""
-            ================================
-            USER INFORMATION (Auto-captured from {source.upper()})
-            ================================
-
-            Name: {user_name}
-            Phone: {user_phone}
-
-            IMPORTANT: This user's contact info is already captured. 
-            - Do NOT ask for their name - address them as "{user_name}"
-            - Do NOT ask for their phone number - it's already {user_phone}
-            - Focus on understanding their needs and providing information
-            """)
-        
+================================
+USER INFORMATION (Auto-captured from {source.upper()})
+================================
+ 
+Name: {user_name}
+Phone: {user_phone}
+ 
+IMPORTANT: This user's contact info is already captured.
+- Do NOT ask for their name - address them as "{user_name}"
+- Do NOT ask for their phone number - it's already {user_phone}
+- Focus on understanding their needs and providing information
+""")
+       
         # Add conversation context if available
         if context:
             context_parts.append(f"""
-            ================================
-            CONVERSATION CONTEXT
-            ================================
-
-            {context}
-            """)
-            
-            # Add instructions
-            context_parts.append("""
-    ================================
-    INSTRUCTIONS
-    ================================
-
-    1. You have access to the conversation history above.
-    2. Use the Context Summary to understand what the user has already told you.
-    3. Use the Recent Conversation to see what we just discussed.
-    4. DO NOT ask for information already provided in the context.
-    5. DO NOT repeat previous questions - refer to answers already given.
-    6. CONTINUE the conversation naturally from where it left off.
-    7. If user mentioned their name, use it in responses.
-    8. If user mentioned preferences, remember them.
-
-    IMPORTANT: DO NOT ask for name or phone if they are shown in USER INFORMATION above.
-    """)
-        
+================================
+CONVERSATION HISTORY (FOR REFERENCE ONLY - DO NOT RE-ANSWER)
+================================
+ 
+{context}
+ 
+NOTE: The above shows what was ALREADY discussed. Do NOT answer these again.
+""")
+       
         if context_parts:
             context_msg = {
                 "role": "system",
                 "content": "\n".join(context_parts)
             }
             return {"messages": [context_msg] + state["messages"]}
-        
+       
         return None
-
+ 
 
 class HandleToolErrors(AgentMiddleware):
     """Handle tool execution errors gracefully"""
